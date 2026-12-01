@@ -1,28 +1,21 @@
 import mammoth from 'mammoth';
-const PROMPT = `You are extracting CV data from a person's documents (marksheets, degrees, certificates, an old CV).
-Return ONLY a JSON object with exactly these keys:
-{"name":"","title":"","email":"","phone":"","location":"","link":"","summary":"","skills":"comma separated","languages":"comma separated",
-"education":[{"degree":"","institution":"","year":"","score":""}],
-"experience":[{"role":"","company":"","period":"","details":""}],
-"certifications":[{"name":"","issuer":"","year":""}]}
-Rules: use only facts visible in the documents, never invent. Use "" when unknown.
-Education: one entry per qualification (10th, 12th, graduation...), newest first, with board/university and marks/percentage/CGPA.
-If an old CV is present, reuse its experience and skills. If no summary exists, write a short 2-sentence summary strictly from the facts.
-Keep the document's language.`;
+import { getExtractionPrompt } from '../lib/prompt-service.mjs';
+import { composePrompt, cleanExtraction } from '../lib/extraction-policy.mjs';
 const MAX_BYTES = 4 * 1024 * 1024;
 const MIME = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 export default async function extract(request) {
   if (request.method !== 'POST') return json({ error: 'Use POST with multipart files.' }, 405);
   const key = process.env.GEMINI_API_KEY;
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
   if (!key) return json({ error: 'Server configuration: GEMINI_API_KEY missing.' }, 503);
   let files;
   try { files = (await request.formData()).getAll('files'); }
   catch { return json({ error: 'Invalid multipart form data.' }, 400); }
   if (!files.length || files.length > 12 || files.some(f => typeof f === 'string' || !f.size)) return json({ error: 'Upload 1–12 non-empty files.' }, 400);
   if (files.reduce((sum, f) => sum + f.size, 0) > MAX_BYTES) return json({ error: 'Combined files must be 4 MB or less.' }, 413);
-  const parts = [{ text: PROMPT }];
+  const active = await getExtractionPrompt();
+  const parts = [{ text: composePrompt(active.text) }];
   try {
     for (const f of files) {
       const ext = f.name.toLowerCase().split('.').pop();
@@ -49,7 +42,7 @@ export default async function extract(request) {
     const text = j.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
     const data = JSON.parse(text.replace(/^```json|```$/g, '').trim());
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid extraction response');
-    return json(data);
+    return json(cleanExtraction(data));
   } catch (e) {
     console.error('Extraction failed:', e.name);
     return json({ error: e.name === 'TimeoutError' ? 'Extraction timed out. Try fewer or smaller files.' : 'Document extraction failed. Check document format and try again.' }, e.name === 'TimeoutError' ? 504 : 500);

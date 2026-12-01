@@ -4,28 +4,20 @@ const multer = require('multer');
 const mammoth = require('mammoth');
 
 const KEY = process.env.GEMINI_API_KEY;
-const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 if (!KEY) { console.error('GEMINI_API_KEY missing. .env file banao (.env.example dekho).'); process.exit(1); }
 
 const app = express();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 12 } });
 app.use(express.static('public'));
 
-const PROMPT = `You are extracting CV data from a person's documents (marksheets, degrees, certificates, an old CV).
-Return ONLY a JSON object with exactly these keys:
-{"name":"","title":"","email":"","phone":"","location":"","link":"","summary":"","skills":"comma separated","languages":"comma separated",
-"education":[{"degree":"","institution":"","year":"","score":""}],
-"experience":[{"role":"","company":"","period":"","details":""}],
-"certifications":[{"name":"","issuer":"","year":""}]}
-Rules: use only facts visible in the documents, never invent. Use "" when unknown.
-Education: one entry per qualification (10th, 12th, graduation...), newest first, with board/university and marks/percentage/CGPA.
-If an old CV is present, reuse its experience and skills. If no summary exists, write a short 2-sentence summary strictly from the facts.
-Keep the document's language.`;
-
 app.post('/api/extract', upload.array('files'), async (req, res) => {
   try {
     if (!req.files?.length) return res.status(400).json({ error: 'Koi file nahi mili.' });
-    const parts = [{ text: PROMPT }];
+    const {getExtractionPrompt} = await import('./netlify/lib/prompt-service.mjs');
+    const {composePrompt,cleanExtraction} = await import('./netlify/lib/extraction-policy.mjs');
+    const active = await getExtractionPrompt();
+    const parts = [{ text: composePrompt(active.text) }];
     for (const f of req.files) {
       const n = f.originalname.toLowerCase();
       if (n.endsWith('.docx')) {
@@ -45,10 +37,10 @@ app.post('/api/extract', upload.array('files'), async (req, res) => {
     const j = await r.json();
     if (!r.ok) throw new Error(j.error?.message || 'Gemini error');
     const text = j.candidates?.[0]?.content?.parts?.map(p => p.text).join('') || '';
-    res.json(JSON.parse(text.replace(/^```json|```$/g, '').trim()));
+    res.json(cleanExtraction(JSON.parse(text.replace(/^```json|```$/g, '').trim())));
   } catch (e) {
-    console.error(e);
-    res.status(500).json({ error: 'Extract nahi ho paya: ' + e.message });
+    console.error('Extraction failed:',e.name);
+    res.status(500).json({ error: 'Extraction failed. Check document format and API configuration.' });
   }
 });
 
