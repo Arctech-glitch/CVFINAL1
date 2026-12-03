@@ -1,2 +1,9 @@
 .env
+.env.*
+!.env.example
 node_modules
+.netlify
+*service-account*.json
+*firebase-adminsdk*.json
+*.pem
+*.key

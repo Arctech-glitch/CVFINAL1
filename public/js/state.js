@@ -1,4 +1,44 @@
 export const STORAGE_KEY = 'cvforge_active_document';
+export const CLOUD_META_STORAGE_KEY = 'cvforge_active_cloud_meta';
+
+export function loadActiveCloudMeta() {
+  try {
+    const raw = localStorage.getItem(CLOUD_META_STORAGE_KEY);
+    if (!raw) return { cloudCvId: null, localCvId: null, extractionId: null };
+    const parsed = JSON.parse(raw);
+    return {
+      cloudCvId: typeof parsed?.cloudCvId === 'string' && parsed.cloudCvId ? parsed.cloudCvId : null,
+      localCvId: typeof parsed?.localCvId === 'string' && parsed.localCvId ? parsed.localCvId : null,
+      extractionId: typeof parsed?.extractionId === 'string' && parsed.extractionId ? parsed.extractionId : null,
+    };
+  } catch {
+    return { cloudCvId: null, localCvId: null, extractionId: null };
+  }
+}
+
+export function saveActiveCloudMeta(meta) {
+  try {
+    localStorage.setItem(
+      CLOUD_META_STORAGE_KEY,
+      JSON.stringify({
+        cloudCvId: meta?.cloudCvId || null,
+        localCvId: meta?.localCvId || null,
+        extractionId: meta?.extractionId || null,
+      })
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearActiveCloudMeta() {
+  try {
+    localStorage.removeItem(CLOUD_META_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function generateStableId(prefix = 'item') {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;

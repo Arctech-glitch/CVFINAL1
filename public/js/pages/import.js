@@ -1,11 +1,18 @@
 import { icons } from '../icons.js';
 import { TEMPLATES_REGISTRY } from '../templates.js';
 import {
+  clearActiveCloudMeta,
   escapeHtml,
   generateStableId,
   mapBackendExtractToCVData,
+  saveActiveCloudMeta,
   saveCVToStorage,
 } from '../state.js';
+import { getAuthState, subscribeAuthState } from '../auth.js';
+import {
+  persistConsentedExtraction,
+  updatePersistedExtractionReview,
+} from '../cloud-api.js';
 
 const MAX_FILE_SIZE = 4 * 1024 * 1024;
 const MAX_FILES = 12;
@@ -35,6 +42,9 @@ export function renderImportPage(root, navigate) {
   let error = null;
   let reviewCV = null;
   let selectedTemplateId = 'silicon-modern';
+  let extractionConsentAccepted = false;
+  let persistedExtractionId = null;
+  let cloudPersistNotice = null;
 
   const stageFiles = (fileList, category) => {
     error = null;
@@ -76,15 +86,20 @@ export function renderImportPage(root, navigate) {
   const runExtraction = async () => {
     if (!stagedFiles.length || isExtracting) return;
     error = null;
+    persistedExtractionId = null;
+    cloudPersistNotice = null;
     isExtracting = true;
     render();
 
+    const startedAt = Date.now();
     try {
+      let extractedRawPayload = null;
       // Check if a single structured CVForge JSON was uploaded
       const jsonOnly = stagedFiles.length === 1 && stagedFiles[0].name.toLowerCase().endsWith('.json');
       if (jsonOnly) {
         const text = await stagedFiles[0].file.text();
         const parsed = JSON.parse(text);
+        extractedRawPayload = parsed;
         reviewCV = mapBackendExtractToCVData(parsed, selectedTemplateId);
       } else {
         const fd = new FormData();
@@ -93,8 +108,36 @@ export function renderImportPage(root, navigate) {
         const contentType = res.headers.get('content-type') || '';
         const payload = contentType.includes('application/json') ? await res.json() : { error: await res.text() };
         if (!res.ok) throw new Error(payload.error || 'Server extraction failed');
+        extractedRawPayload = payload;
         reviewCV = mapBackendExtractToCVData(payload, selectedTemplateId);
       }
+
+      const auth = getAuthState();
+      if (auth.user?.emailVerified && extractionConsentAccepted === true) {
+        const categories = [...new Set(stagedFiles.map((f) => f.categoryId).filter(Boolean))].join(', ');
+        const durationMs = Math.max(0, Date.now() - startedAt);
+        try {
+          const savedExt = await persistConsentedExtraction({
+            consentAccepted: true,
+            extractedData: extractedRawPayload,
+            documentCategory: categories || 'other',
+            durationMs,
+          });
+          persistedExtractionId = savedExt?.id || null;
+          cloudPersistNotice = {
+            tone: 'ok',
+            text: 'Sanitized extracted facts saved to your CVForge cloud account per your consent.',
+          };
+        } catch (cloudErr) {
+          cloudPersistNotice = {
+            tone: 'warn',
+            text: `Extraction succeeded locally, but cloud persistence could not complete (${cloudErr?.message || 'service unavailable'}).`,
+          };
+        }
+      } else {
+        clearActiveCloudMeta();
+      }
+
       step = 'review';
     } catch (err) {
       error = { title: 'Extraction Failed', description: err.message || 'Unable to extract data from the uploaded documents.' };
@@ -206,6 +249,26 @@ export function renderImportPage(root, navigate) {
                 .join('')}</div>`
             : `<div class="cv-staged-empty-box">${icons.fileText(28)}<span>Select one or more documents above to begin.</span></div>`}
 
+          ${(() => {
+            const auth = getAuthState();
+            if (!auth.user) return '';
+            if (!auth.user.emailVerified) {
+              return `
+                <div class="cv-import-consent-box cv-import-consent-box--muted">
+                  ${icons.mail(17)}
+                  <span>Signed in as <strong>${escapeHtml(auth.user.email || '')}</strong> (unverified). Extraction will run locally only without cloud persistence until your email is verified.</span>
+                </div>`;
+            }
+            return `
+              <label class="cv-import-consent-box" for="import-cloud-consent">
+                <input type="checkbox" id="import-cloud-consent" class="cv-import-consent-checkbox" ${extractionConsentAccepted ? 'checked' : ''} />
+                <div class="cv-import-consent-copy">
+                  <strong>Save sanitized extracted CV information to my cloud account</strong>
+                  <span>Optional explicit consent: if checked, only sanitized CV-relevant facts are saved in Cloud Firestore. Original uploaded files and government IDs (Aadhaar/PAN) are not stored. Leave unchecked for temporary local processing only.</span>
+                </div>
+              </label>`;
+          })()}
+
           <div class="cv-continue-action-bar">
             <button type="button" id="import-continue" class="cv-btn cv-btn--primary cv-btn--lg" ${stagedFiles.length === 0 ? 'disabled' : ''}>
               Continue with selected documents ${icons.arrowRight(18)}
@@ -266,6 +329,12 @@ export function renderImportPage(root, navigate) {
           ${icons.sparkles(18)}
           <span><strong>Extraction Complete</strong> — Review and refine the extracted information below, choose a template, and open the full editor.</span>
         </div>
+        ${cloudPersistNotice
+          ? `<div class="cv-auth-alert ${cloudPersistNotice.tone === 'ok' ? 'cv-auth-alert--info' : 'cv-auth-alert--error'}" role="status">
+              ${cloudPersistNotice.tone === 'ok' ? icons.cloud(17) : icons.alertCircle(17)}
+              <span>${escapeHtml(cloudPersistNotice.text)}</span>
+            </div>`
+          : ''}
 
         <div>
           <div class="cv-review-template-title">Select Starting Template</div>
@@ -400,6 +469,13 @@ export function renderImportPage(root, navigate) {
       };
     });
 
+    const consentCheckbox = root.querySelector('#import-cloud-consent');
+    if (consentCheckbox) {
+      consentCheckbox.onchange = (e) => {
+        extractionConsentAccepted = Boolean(e.target.checked);
+      };
+    }
+
     const contBtn = root.querySelector('#import-continue');
     if (contBtn) contBtn.onclick = runExtraction;
   };
@@ -495,10 +571,29 @@ export function renderImportPage(root, navigate) {
       if (e.key === 'Enter') { e.preventDefault(); addSkill(); }
     };
 
-    root.querySelector('#rev-open-editor').onclick = () => {
+    root.querySelector('#rev-open-editor').onclick = async () => {
       reviewCV.templateId = selectedTemplateId;
       reviewCV.updatedAt = new Date().toISOString();
       saveCVToStorage(reviewCV);
+
+      if (extractionConsentAccepted === true && persistedExtractionId) {
+        saveActiveCloudMeta({
+          cloudCvId: null,
+          localCvId: reviewCV.id,
+          extractionId: persistedExtractionId,
+        });
+        try {
+          await updatePersistedExtractionReview(persistedExtractionId, {
+            consentAccepted: true,
+            reviewedData: reviewCV,
+          });
+        } catch {
+          // Non-blocking: local editor navigation still proceeds
+        }
+      } else {
+        clearActiveCloudMeta();
+      }
+
       navigate(`#/editor/${selectedTemplateId}`);
     };
   };
@@ -509,5 +604,21 @@ export function renderImportPage(root, navigate) {
     else bindReviewEvents();
   };
 
+  let lastAuthKey = '';
+  const unsubscribeAuth = subscribeAuthState((st) => {
+    const key = `${st.status}:${st.user?.uid || ''}:${Boolean(st.user?.emailVerified)}`;
+    if (key !== lastAuthKey) {
+      const hadInitialRender = lastAuthKey !== '';
+      lastAuthKey = key;
+      if (!st.user?.emailVerified) {
+        extractionConsentAccepted = false;
+      }
+      if (hadInitialRender && step === 'upload' && !isExtracting) {
+        render();
+      }
+    }
+  });
+
   render();
+  return () => unsubscribeAuth();
 }
