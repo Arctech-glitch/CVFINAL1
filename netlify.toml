@@ -5,9 +5,40 @@
 
 [build.environment]
   NODE_VERSION = "22"
+  SECRETS_SCAN_OMIT_KEYS = "FIREBASE_PROJECT_ID,FIREBASE_WEB_API_KEY,GEMINI_MODEL"
 
 [[redirects]]
   from = "/api/extract"
   to = "/.netlify/functions/extract"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/auth-config"
+  to = "/.netlify/functions/auth-config"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/auth-session"
+  to = "/.netlify/functions/auth-session"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/user"
+  to = "/.netlify/functions/user"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/cvs"
+  to = "/.netlify/functions/cvs"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/extractions"
+  to = "/.netlify/functions/extractions"
   status = 200
   force = true

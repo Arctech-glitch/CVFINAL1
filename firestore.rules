@@ -1,0 +1,175 @@
+rules_version = '2';
+
+// ============================================================================
+// PROPOSED FIRESTORE SECURITY RULES BASELINE — DO NOT DEPLOY WITHOUT APPROVAL
+// ============================================================================
+// Project: cvforge-2c4c1 (Stage 2 — Cloud Firestore only)
+// Reference: docs/firebase-contract.md & docs/FIREBASE-R2-IMPLEMENTATION-PLAN.md
+//
+// IMPORTANT MERGE & DEPLOYMENT NOTICE:
+// 1. This file is a PROPOSED security rules baseline intended to be MERGED
+//    carefully with any existing rules in Firebase project `cvforge-2c4c1` —
+//    do NOT blindly overwrite existing production rules.
+// 2. Manual review by the Firebase project owner and verification in the
+//    Firebase Local Emulator Suite are REQUIRED before any deployment.
+// 3. Do NOT deploy these rules without explicit approval.
+// 4. Stage 2 scope covers Cloud Firestore collections from the original
+//    Firebase contract only. Cloud file storage (Cloudflare R2) and any
+//    proposed `documents` metadata collection are strictly out of scope here.
+//
+// ============================================================================
+// Architecture & Security Posture
+// ============================================================================
+// - All data mutations (creates, updates, deletes) and admin/log reads are
+//   performed exclusively through authenticated backend endpoints using a
+//   server-side Firebase service account (which bypasses Firestore rules after
+//   strict server-side token, email-verification, UID, and consent checks).
+// - Direct client writes (`create`, `update`, `delete`) are DENIED across
+//   every collection (`if false`).
+// - Direct client reads are restricted to authenticated users with a verified
+//   email (`request.auth.token.email_verified == true`) accessing strictly
+//   their own records in `users/{uid}`, `cvs/{cvId}`, and
+//   `extractions/{extractionId}`.
+// - `users/{uid}.role` is strictly display-only and MUST NEVER be used to
+//   grant admin or elevated permissions.
+//
+// ============================================================================
+// Assumed Data Model (per docs/firebase-contract.md)
+// ============================================================================
+//
+// Collection: users/{uid}
+//   Document ID: Firebase Auth UID (`uid`)
+//   Required fields:
+//     - name: string
+//     - email: string (PII — owner-only `get`, no `list`)
+//     - createdAt: timestamp (or ISO 8601 string)
+//   Optional fields:
+//     - status: string
+//     - role: string (display-only; NEVER grants admin authorization)
+//
+// Collection: cvs/{cvId}
+//   Document ID: Firestore auto ID / UUID / stable ID
+//   Required fields:
+//     - userId: string (immutable owner Firebase UID)
+//     - cvData: map (matches `public/js/state.js` CV schema)
+//     - templateId: string
+//     - createdAt: timestamp (or ISO 8601 string)
+//     - updatedAt: timestamp (or ISO 8601 string)
+//   Optional fields:
+//     - extractionId: string or null
+//     - status: string
+//
+// Collection: extractions/{extractionId}
+//   Document ID: Firestore auto ID / UUID / stable ID
+//   Required fields:
+//     - userId: string (immutable owner Firebase UID)
+//     - extractedData: map (sanitized CV-relevant extraction JSON schema)
+//     - status: string
+//     - createdAt: timestamp (or ISO 8601 string)
+//   Optional fields:
+//     - reviewedData: map
+//     - model: string
+//     - promptVersionId: string
+//     - documentCategory: string
+//     - durationMs: number
+//
+// Server / Admin-Owned Collections (ALL direct client access denied):
+//   - prompt_versions/{versionId}: text, note, createdBy, createdAt (immutable)
+//   - app_config/{configId}: activePromptVersionId, updatedBy, updatedAt
+//   - audit_logs/{logId}: actorUid, action, targetId, createdAt
+//   - extraction_logs/{logId}: requestId, status, createdAt, optional metadata
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ========================================================================
+    // Helper Functions
+    // ========================================================================
+
+    // Verify the request comes from an authenticated Firebase Auth user.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Verify the authenticated user has a verified email address.
+    function isVerifiedUser() {
+      return isAuthenticated() && request.auth.token.email_verified == true;
+    }
+
+    // Verify the authenticated, email-verified user matches a path UID.
+    // Never inspects `resource.data.role` (display-only).
+    function isVerifiedOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    // Verify the authenticated, email-verified user owns the target document
+    // via its `userId` field (supports owner-scoped `get` and `where('userId', '==', uid)` queries).
+    function isVerifiedResourceOwner() {
+      return isVerifiedUser() && resource.data.userId == request.auth.uid;
+    }
+
+    // ========================================================================
+    // User Profiles: users/{uid}
+    // ========================================================================
+    // Contains PII (`email`, `name`). Allow single-document `get` strictly for
+    // the verified profile owner. Deny collection `list` (prevents user
+    // enumeration) and deny all direct client writes.
+    match /users/{uid} {
+      allow get: if isVerifiedOwner(uid);
+      allow list, create, update, delete: if false;
+    }
+
+    // ========================================================================
+    // Saved CVs: cvs/{cvId}
+    // ========================================================================
+    // Allow `read` (`get` and owner-filtered `list`) strictly when the
+    // verified user owns the record (`resource.data.userId == request.auth.uid`).
+    // Deny all direct client writes (handled server-side).
+    match /cvs/{cvId} {
+      allow read: if isVerifiedResourceOwner();
+      allow create, update, delete: if false;
+    }
+
+    // ========================================================================
+    // Sanitized Extractions: extractions/{extractionId}
+    // ========================================================================
+    // Allow `read` (`get` and owner-filtered `list`) strictly when the
+    // verified user owns the record (`resource.data.userId == request.auth.uid`).
+    // Deny all direct client writes (handled server-side after consent check).
+    match /extractions/{extractionId} {
+      allow read: if isVerifiedResourceOwner();
+      allow create, update, delete: if false;
+    }
+
+    // ========================================================================
+    // Admin-Owned & Server-Log Collections (Strict Client Deny)
+    // ========================================================================
+    // Managed and read exclusively by verified backend endpoints using a
+    // server-side service account.
+
+    match /prompt_versions/{versionId} {
+      allow read, write: if false;
+    }
+
+    match /app_config/{configId} {
+      allow read, write: if false;
+    }
+
+    match /audit_logs/{logId} {
+      allow read, write: if false;
+    }
+
+    match /extraction_logs/{logId} {
+      allow read, write: if false;
+    }
+
+    // ========================================================================
+    // Default Catch-All Deny
+    // ========================================================================
+    // Deny all reads and writes to any other collection or subcollection.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
