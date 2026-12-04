@@ -1,0 +1,6 @@
+# Copy this file to .dev.vars for local Cloudflare Worker development (npm run cf:dev).
+# Never commit .dev.vars to Git. In production, configure these in Cloudflare Dashboard -> Workers & Pages -> Settings -> Variables and Secrets.
+
+GEMINI_API_KEY=your_gemini_api_key_here
+FIREBASE_WEB_API_KEY=your_firebase_web_api_key_here
+FIREBASE_SERVICE_ACCOUNT_B64=your_base64_encoded_service_account_json_here
