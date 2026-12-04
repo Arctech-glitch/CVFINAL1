@@ -14,9 +14,8 @@ import {
   updatePersistedExtractionReview,
 } from '../cloud-api.js';
 
-const MAX_FILE_SIZE = 5 * 1024 * 1024;
-const MAX_TOTAL_SIZE = 50 * 1024 * 1024;
-const MAX_FILES = 30;
+const MAX_FILE_SIZE = 4 * 1024 * 1024;
+const MAX_FILES = 12;
 const ACCEPTED_EXT = ['.pdf', '.docx', '.json', '.txt', '.jpg', '.jpeg', '.png', '.webp'];
 
 const PRIMARY_CATEGORIES = [
