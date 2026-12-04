@@ -108,8 +108,8 @@ async function forwardToWebHandler(req, res, modulePath, exportName) {
 }
 
 const rawJsonText = express.text({ type: '*/*', limit: '600kb' });
-app.all('/api/user', rawJsonText, (req, res) => forwardToWebHandler(req, res, './netlify/functions/user.mjs', 'handleUserRequest'));
-app.all('/api/cvs', rawJsonText, (req, res) => forwardToWebHandler(req, res, './netlify/functions/cvs.mjs', 'handleCvsRequest'));
-app.all('/api/extractions', rawJsonText, (req, res) => forwardToWebHandler(req, res, './netlify/functions/extractions.mjs', 'handleExtractionsRequest'));
+app.all('/api/user', rawJsonText, (req, res) => forwardToWebHandler(req, res, './src/handlers/user.mjs', 'handleUserRequest'));
+app.all('/api/cvs', rawJsonText, (req, res) => forwardToWebHandler(req, res, './src/handlers/cvs.mjs', 'handleCvsRequest'));
+app.all('/api/extractions', rawJsonText, (req, res) => forwardToWebHandler(req, res, './src/handlers/extractions.mjs', 'handleExtractionsRequest'));
 
 app.listen(process.env.PORT || 3000, () => console.log('CV Maker chal raha hai: http://localhost:' + (process.env.PORT || 3000)));
