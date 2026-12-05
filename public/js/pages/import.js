@@ -14,9 +14,11 @@ import {
   updatePersistedExtractionReview,
 } from '../cloud-api.js';
 
-const MAX_FILE_SIZE = 4 * 1024 * 1024;
-const MAX_FILES = 12;
-const ACCEPTED_EXT = ['.pdf', '.docx', '.json', '.txt', '.jpg', '.jpeg', '.png', '.webp'];
+import { DOCUMENT_MIME, MAX_DOCUMENT_BYTES as MAX_FILE_SIZE, MAX_DOCUMENTS as MAX_FILES, documentExtension } from '../document-formats.mjs';
+import { mergeDocumentFacts } from '../document-merge.mjs';
+
+const FORMATS = Object.keys(DOCUMENT_MIME);
+const ACCEPTED_EXT = FORMATS.map(format => '.' + format);
 
 const PRIMARY_CATEGORIES = [
   { id: 'resume', name: 'Existing CV / Resume', description: 'Your current or previous resume.' },
@@ -32,6 +34,27 @@ const OTHER_CATEGORY = {
   description: 'Any additional relevant documents that do not fit the categories above.',
 };
 
+const reviewKeys = {
+  experience: ['company', 'title', 'startDate', 'endDate'],
+  education: ['school', 'degree', 'endDate'],
+  projects: ['title', 'subtitle', 'startDate', 'endDate'],
+  certifications: ['name', 'issuer', 'date'],
+  languages: ['language'],
+};
+
+function retainReviewedRows(draft, previous, merged) {
+  const normalize = value => value.trim().toLowerCase();
+  const appendNew = (current, old, next, key) => {
+    const priorKeys = new Set([...current, ...old].map(key));
+    return [...current, ...next.filter(row => !priorKeys.has(key(row)))];
+  };
+  merged.skills = appendNew(draft.skills, previous.skills, merged.skills, normalize);
+  for (const [section, fields] of Object.entries(reviewKeys)) {
+    const key = row => JSON.stringify(fields.map(field => normalize(row[field] || '')));
+    merged[section] = appendNew(draft[section], previous[section], merged[section], key);
+  }
+}
+
 const formatSize = (bytes) =>
   bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
@@ -44,7 +67,9 @@ export function renderImportPage(root, navigate) {
   let selectedTemplateId = 'silicon-modern';
   let extractionConsentAccepted = false;
   let archiveConsent = false;
-  let archiveNotice = null;
+  const archiveNotices = new Set();
+  const warnings = new Set();
+  let extractedFacts = null;
   let persistedExtractionId = null;
   let cloudPersistNotice = null;
 
@@ -59,12 +84,8 @@ export function renderImportPage(root, navigate) {
         error = { title: 'File Size Limit Exceeded', description: `"${file.name}" exceeds the 4 MB per-file limit.` };
         continue;
       }
-      const dotIdx = file.name.lastIndexOf('.');
-      const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : '';
-      if (!ACCEPTED_EXT.includes(ext)) {
-        error = { title: 'Unsupported File Format', description: `"${file.name}" is not supported. Upload PDF, DOCX, TXT, JSON, or Image (JPG, PNG, WEBP).` };
-        continue;
-      }
+      const ext = documentExtension(file.name);
+      const message = !Object.hasOwn(DOCUMENT_MIME, ext) ? 'Unsupported file format.' : !file.size ? 'This file is empty.' : '';
       const dup = stagedFiles.some((sf) => sf.name === file.name && sf.size === file.size);
       if (!dup) {
         if (stagedFiles.reduce((sum, sf) => sum + sf.size, 0) + file.size > MAX_FILE_SIZE) {
@@ -78,80 +99,112 @@ export function renderImportPage(root, navigate) {
           categoryName: category.name,
           name: file.name,
           size: file.size,
-          format: ext.replace('.', '').toUpperCase() || 'FILE',
+          format: ext.toUpperCase() || 'FILE',
+          status: message ? 'failed' : 'ready',
+          message,
+          canRetry: !message,
         });
       }
     }
     render();
   };
 
-  const runExtraction = async () => {
-    if (!stagedFiles.length || isExtracting) return;
+  const successfulCount = () => stagedFiles.filter(file => file.status === 'processed').length;
+
+  const runExtraction = async (retryId) => {
+    const batch = stagedFiles.filter(file => retryId ? file.id === retryId && file.canRetry : file.status === 'ready');
+    if (isExtracting) return;
+    if (!batch.length) {
+      if (reviewCV) { step = 'review'; render(); }
+      return;
+    }
     error = null;
-    persistedExtractionId = null;
-    cloudPersistNotice = null;
-    archiveNotice = null;
     isExtracting = true;
+    batch.forEach(file => { file.status = 'processing'; file.message = ''; });
     render();
 
     const startedAt = Date.now();
     try {
-      let extractedRawPayload = null;
-      // Check if a single structured CVForge JSON was uploaded
-      const jsonOnly = stagedFiles.length === 1 && stagedFiles[0].name.toLowerCase().endsWith('.json');
-      if (jsonOnly) {
-        const text = await stagedFiles[0].file.text();
-        const parsed = JSON.parse(text);
-        extractedRawPayload = parsed;
-        reviewCV = mapBackendExtractToCVData(parsed, selectedTemplateId);
-      } else {
-        const fd = new FormData();
-        stagedFiles.forEach((sf) => fd.append('files', sf.file));
-        const token = await getValidIdToken();
-        if (!token || !getAuthState().user?.emailVerified) throw new Error('Sign in and verify your email before AI extraction.');
-        if (!window.confirm('I agree to send these documents to Google Gemini for AI extraction. Do not upload Aadhaar, PAN, passport or other government IDs. Redact unnecessary sensitive information before continuing.')) throw new Error('AI processing consent was not given.');
-        const res = await fetch('/api/extract', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'X-Document-Consent': 'yes', ...(archiveConsent ? {'X-Archive-Consent': 'yes'} : {}) }, body: fd });
-        const contentType = res.headers.get('content-type') || '';
-        const payload = contentType.includes('application/json') ? await res.json() : { error: await res.text() };
-        if (!res.ok) throw new Error(payload.error || 'Server extraction failed');
-        if (archiveConsent) {
-          const archived = res.headers.get('X-Archive-Status');
-          archiveNotice = archived === 'stored' ? 'Original documents saved privately for up to 30 days.' : 'CV extraction succeeded, but original documents were not archived. Storage is disabled or temporarily unavailable.';
-        }
-        extractedRawPayload = payload;
-        reviewCV = mapBackendExtractToCVData(payload, selectedTemplateId);
+      const token = await getValidIdToken();
+      const owner = getAuthState().user;
+      if (!token || !owner?.emailVerified) throw new Error('Sign in and verify your email before processing documents.');
+      const saveOriginals = archiveConsent;
+      if (!window.confirm('I consent to CVForge processing these files and sending documents that need AI recognition to Google Gemini. Redact Aadhaar, PAN, passport and other sensitive information before uploading.')) return;
+      const fd = new FormData();
+      batch.forEach(file => { fd.append('files', file.file); fd.append('categories', file.categoryId); });
+      const res = await fetch('/api/extract', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'X-Document-Consent': 'yes', ...(saveOriginals ? { 'X-Archive-Consent': 'yes' } : {}) },
+        body: fd,
+      });
+      const payload = await res.json().catch(() => ({}));
+      const { processing, ...facts } = payload;
+      for (const item of processing?.files || []) {
+        const file = batch[item.index];
+        if (!file) continue;
+        file.status = item.status;
+        file.message = item.message || '';
+        file.canRetry = item.status !== 'processed' && !['password-protected', 'invalid-signature', 'unsupported-format'].includes(item.code);
+      }
+      if (!res.ok) throw new Error(payload.error || 'Document processing failed. Please retry.');
+      if (saveOriginals) {
+        const archiveStatus = res.headers.get('X-Archive-Status');
+        archiveNotices.add(archiveStatus === 'stored'
+          ? 'Successfully processed originals in this upload were saved privately for up to 30 days.'
+          : 'Some successfully processed originals could not be archived. Your extracted CV is available.');
       }
 
-      const auth = getAuthState();
-      if (auth.user?.emailVerified && extractionConsentAccepted === true) {
-        const categories = [...new Set(stagedFiles.map((f) => f.categoryId).filter(Boolean))].join(', ');
-        const durationMs = Math.max(0, Date.now() - startedAt);
+      for (const warning of processing.warnings || []) warnings.add(warning);
+      if (extractedFacts) {
+        const previousFacts = extractedFacts;
+        const merged = mergeDocumentFacts([extractedFacts, facts]);
+        extractedFacts = merged.data;
+        for (const warning of merged.warnings) warnings.add(warning);
+        const additions = mapBackendExtractToCVData(extractedFacts, selectedTemplateId);
+        // Keep fields already reviewed and carry over sections specific to a native CVForge export.
+        const previous = mapBackendExtractToCVData(previousFacts, selectedTemplateId);
+        for (const field of Object.keys(reviewCV.personal)) {
+          if (reviewCV.personal[field] !== previous.personal[field] || !additions.personal[field]) {
+            additions.personal[field] = reviewCV.personal[field];
+          }
+        }
+        if (reviewCV.summary !== previous.summary || !additions.summary) additions.summary = reviewCV.summary;
+        retainReviewedRows(reviewCV, previous, additions);
+        for (const field of ['id', 'title', 'appearance', 'achievements', 'customSections']) additions[field] = reviewCV[field];
+        reviewCV = additions;
+      } else {
+        extractedFacts = facts;
+        reviewCV = mapBackendExtractToCVData(processing.cv || facts, selectedTemplateId);
+      }
+
+      persistedExtractionId = null;
+      cloudPersistNotice = null;
+      if (getAuthState().user?.uid === owner.uid && getAuthState().user?.emailVerified && extractionConsentAccepted) {
+        const categories = [...new Set(stagedFiles.filter(file => file.status === 'processed').map(file => file.categoryId))].join(', ');
         try {
           const savedExt = await persistConsentedExtraction({
             consentAccepted: true,
-            extractedData: extractedRawPayload,
+            extractedData: extractedFacts,
             documentCategory: categories || 'other',
-            durationMs,
+            durationMs: Math.max(0, Date.now() - startedAt),
           });
           persistedExtractionId = savedExt?.id || null;
-          cloudPersistNotice = {
-            tone: 'ok',
-            text: 'Sanitized extracted facts saved to your CVForge cloud account per your consent.',
-          };
-        } catch (cloudErr) {
-          cloudPersistNotice = {
-            tone: 'warn',
-            text: `Extraction succeeded locally, but cloud persistence could not complete (${cloudErr?.message || 'service unavailable'}).`,
-          };
+          cloudPersistNotice = { tone: 'ok', text: 'Sanitized extracted facts saved to your CVForge cloud account per your consent.' };
+        } catch {
+          cloudPersistNotice = { tone: 'warn', text: 'Extraction succeeded, but the sanitized facts could not be saved to your cloud account.' };
         }
       } else {
         clearActiveCloudMeta();
       }
-
       step = 'review';
     } catch (err) {
       error = { title: 'Extraction Failed', description: err.message || 'Unable to extract data from the uploaded documents.' };
+      batch.filter(file => file.status === 'processing').forEach(file => {
+        file.status = 'failed';
+        file.message = error.description;
+      });
     } finally {
+      batch.filter(file => file.status === 'processing').forEach(file => { file.status = 'ready'; });
       isExtracting = false;
       render();
     }
@@ -168,8 +221,8 @@ export function renderImportPage(root, navigate) {
         <div class="cv-import-content">
           <div class="cv-card cv-card--default cv-import-loading-box">
             <div class="cv-spinner"></div>
-            <div class="cv-import-loading-text">Extracting data from ${stagedFiles.length} document${stagedFiles.length > 1 ? 's' : ''}...</div>
-            <div class="cv-import-loading-hint">Processing files on your CV Maker server. Please wait a moment.</div>
+            <div class="cv-import-loading-text" role="status">Processing selected documents</div>
+            <ul>${stagedFiles.filter(file => file.status === 'processing').map(file => `<li>${escapeHtml(file.name)} · Processing</li>`).join('')}</ul>
           </div>
         </div>`;
     }
@@ -228,7 +281,7 @@ export function renderImportPage(root, navigate) {
 
         <div class="cv-subtle-dropzone" id="import-dropzone">
           ${icons.upload(18)}
-          <span>Optional: Drag and drop files here anytime (PDF, DOCX, TXT, JSON, JPG, PNG up to 4 MB combined)</span>
+          <span>Drag and drop files here (up to 4 MB combined)</span>
         </div>
 
         <div class="cv-card cv-card--default cv-selected-docs-card">
@@ -251,9 +304,11 @@ export function renderImportPage(root, navigate) {
                     <span class="cv-staged-file__category">${escapeHtml(sf.categoryName)}</span>
                     <span>•</span><span>${escapeHtml(sf.format)}</span>
                     <span>•</span><span>${formatSize(sf.size)}</span>
+                    <span>•</span><span>${sf.status === 'processed' ? 'Extracted' : sf.status === 'failed' ? escapeHtml(sf.message) : 'Ready to validate'}</span>
                   </div>
                 </div>
-                <button type="button" class="cv-staged-file__remove-btn" data-remove="${sf.id}" aria-label="Remove ${escapeHtml(sf.name)}">${icons.x(16)}</button>
+                ${sf.status === 'failed' && sf.canRetry ? `<button type="button" class="cv-btn cv-btn--secondary cv-btn--sm" data-retry="${sf.id}">Retry</button>` : ''}
+                ${sf.status !== 'processed' ? `<button type="button" class="cv-staged-file__remove-btn" data-remove="${sf.id}" aria-label="Remove ${escapeHtml(sf.name)}">${icons.x(16)}</button>` : ''}
               </div>`
                 )
                 .join('')}</div>`
@@ -266,7 +321,7 @@ export function renderImportPage(root, navigate) {
               return `
                 <div class="cv-import-consent-box cv-import-consent-box--muted">
                   ${icons.mail(17)}
-                  <span>Signed in as <strong>${escapeHtml(auth.user.email || '')}</strong> (unverified). AI document extraction requires verified email. JSON-only imports can still be processed locally.</span>
+                  <span>Signed in as <strong>${escapeHtml(auth.user.email || '')}</strong> (unverified). Document processing requires verified email.</span>
                 </div>`;
             }
             return `
@@ -279,24 +334,20 @@ export function renderImportPage(root, navigate) {
               </label>
               <label class="cv-import-consent-box" for="import-archive-consent">
                 <input type="checkbox" id="import-archive-consent" ${archiveConsent ? 'checked' : ''} />
-                <span><strong>Keep original documents privately for up to 30 days (optional)</strong><br>Only successfully processed files are archived. Do not upload government IDs or unredacted sensitive documents. No public link or document gallery is provided. JSON-only local imports are not archived.</span>
+                <span><strong>Keep original documents privately for up to 30 days (optional)</strong><br>Only successfully processed files are archived. Do not upload government IDs or unredacted sensitive documents. Archived files are private.</span>
               </label>
               <button type="button" class="cv-btn cv-btn--secondary cv-btn--sm" id="import-delete-archive">Delete my archived originals</button>`;
           })()}
 
           <div class="cv-continue-action-bar">
-            <button type="button" id="import-continue" class="cv-btn cv-btn--primary cv-btn--lg" ${stagedFiles.length === 0 ? 'disabled' : ''}>
-              Continue with selected documents ${icons.arrowRight(18)}
+            <button type="button" id="import-continue" class="cv-btn cv-btn--primary cv-btn--lg" ${!reviewCV && !stagedFiles.some(file => file.status === 'ready') ? 'disabled' : ''}>
+              ${reviewCV && !stagedFiles.some(file => file.status === 'ready') ? 'Return to review' : 'Continue with selected documents'} ${icons.arrowRight(18)}
             </button>
           </div>
         </div>
 
         <div class="cv-import-formats-strip">
-          <span class="cv-format-badge">.PDF</span>
-          <span class="cv-format-badge">.DOCX</span>
-          <span class="cv-format-badge">.TXT</span>
-          <span class="cv-format-badge">.JSON</span>
-          <span class="cv-format-badge">Images (.JPG, .PNG)</span>
+          ${FORMATS.map(format => `<span class="cv-format-badge">.${format.toUpperCase()}</span>`).join('')}
         </div>
 
         <div class="cv-import-security-grid">
@@ -327,18 +378,20 @@ export function renderImportPage(root, navigate) {
     const d = reviewCV;
     return `
       <div class="cv-review-container">
-        ${archiveNotice ? `<p role="status" class="cv-card" style="padding:12px">${escapeHtml(archiveNotice)}</p>` : ''}
+        ${[...archiveNotices].map(notice => `<p role="status" class="cv-card" style="padding:12px">${escapeHtml(notice)}</p>`).join('')}
+        ${warnings.size ? `<ul class="cv-card" role="status">${[...warnings].map(warning => `<li>${escapeHtml(warning)}</li>`).join('')}</ul>` : ''}
+        ${stagedFiles.some(file => file.status !== 'processed') ? `<ul class="cv-card" aria-label="Files awaiting extraction">${stagedFiles.filter(file => file.status !== 'processed').map(file => `<li>${escapeHtml(file.name)} · ${escapeHtml(file.message || 'Ready to validate')}</li>`).join('')}</ul>` : ''}
         <div class="cv-review-header-bar">
           <div class="cv-review-doc-info">
             <span class="cv-selected-file__icon">${icons.fileText(28)}</span>
             <div>
-              <div class="cv-review-doc-name">${stagedFiles.length > 1 ? `${stagedFiles.length} Documents Extracted` : escapeHtml(stagedFiles[0]?.name || 'Imported Resume')}</div>
+              <div class="cv-review-doc-name">${successfulCount()} of ${stagedFiles.length} documents extracted</div>
               <div class="cv-review-doc-meta">
                 ${d.experience.length} Positions • ${d.education.length} Education • ${d.certifications.length} Certifications • ${d.skills.length} Skills
               </div>
             </div>
           </div>
-          <button type="button" id="rev-back" class="cv-btn cv-btn--ghost cv-btn--sm">← Upload Different Files</button>
+          <button type="button" id="rev-back" class="cv-btn cv-btn--ghost cv-btn--sm">← Manage Uploaded Files</button>
         </div>
 
         <div class="cv-review-engine-banner">
@@ -476,7 +529,21 @@ export function renderImportPage(root, navigate) {
     }
 
     const clearBtn = root.querySelector('#import-clear-all');
-    if (clearBtn) clearBtn.onclick = () => { stagedFiles = []; render(); };
+    if (clearBtn) clearBtn.onclick = () => {
+      stagedFiles = [];
+      reviewCV = null;
+      extractedFacts = null;
+      warnings.clear();
+      archiveNotices.clear();
+      persistedExtractionId = null;
+      cloudPersistNotice = null;
+      error = null;
+      render();
+    };
+
+    root.querySelectorAll('[data-retry]').forEach(button => {
+      button.onclick = () => runExtraction(button.dataset.retry);
+    });
 
     root.querySelectorAll('[data-remove]').forEach((btn) => {
       btn.onclick = () => {
@@ -511,7 +578,7 @@ export function renderImportPage(root, navigate) {
       } catch(e) { window.alert(e.message || 'Deletion failed.'); } finally { deleteArchive.disabled=false; }
     };
     const contBtn = root.querySelector('#import-continue');
-    if (contBtn) contBtn.onclick = runExtraction;
+    if (contBtn) contBtn.onclick = () => runExtraction();
   };
 
   const bindReviewEvents = () => {
@@ -646,6 +713,7 @@ export function renderImportPage(root, navigate) {
       lastAuthKey = key;
       if (!st.user?.emailVerified) {
         extractionConsentAccepted = false;
+        archiveConsent = false;
       }
       if (hadInitialRender && step === 'upload' && !isExtracting) {
         render();

@@ -401,7 +401,7 @@ export function mapBackendExtractToCVData(raw, templateId = 'silicon-modern') {
   const languages = splitList(d.languages).map((lang, idx) => ({
     id: generateStableId(`lang${idx}`),
     language: lang,
-    proficiency: 'Proficient',
+    proficiency: '',
   }));
 
   const fullName = str(d.name);
@@ -424,7 +424,20 @@ export function mapBackendExtractToCVData(raw, templateId = 'silicon-modern') {
     experience,
     education,
     skills: splitList(d.skills),
-    projects: [],
+    projects: Array.isArray(d.projects) ? d.projects.filter(project => project?.title || project?.description).map((project, idx) => {
+      const { startDate, endDate } = splitPeriod(project.period);
+      const link = str(project.link);
+      return {
+        id: generateStableId(`project${idx}`),
+        title: str(project.title),
+        subtitle: str(project.subtitle),
+        link: /^https?:\/\//i.test(link) ? link : '',
+        startDate,
+        endDate,
+        description: '',
+        highlights: str(project.description).split(/\n+/).map(line => line.trim()).filter(Boolean),
+      };
+    }) : [],
     certifications,
     achievements: [],
     languages,

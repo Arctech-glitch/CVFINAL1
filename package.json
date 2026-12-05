@@ -6,9 +6,11 @@
     "start": "wrangler pages dev public",
     "test": "node --test",
     "dev": "wrangler pages dev public",
-    "test:cloudflare": "wrangler pages functions build --outdir .wrangler-check"
+    "test:cloudflare": "wrangler pages functions build --outdir .wrangler-check",
+    "test:documents:workers": "node tests/workers/run-extraction.mjs"
   },
   "dependencies": {
+    "@xmldom/xmldom": "0.8.15",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "mammoth": "^1.8.0",

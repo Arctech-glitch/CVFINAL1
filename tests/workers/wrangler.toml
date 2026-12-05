@@ -1,0 +1,8 @@
+name = "cvforge-documents-test"
+main = "extraction-worker.mjs"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[r2_buckets]]
+binding = "CV_DOCUMENTS"
+bucket_name = "cvforge-synthetic-test"

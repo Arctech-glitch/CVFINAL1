@@ -675,7 +675,7 @@ test('Stage 2 boundaries: proposed firestore.rules, zero storage dependencies, a
   assert.equal(/match \/documents\//.test(rules), false);
 
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['dotenv', 'express', 'mammoth', 'multer']);
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['@xmldom/xmldom', 'dotenv', 'express', 'mammoth', 'multer']);
 
   // Verify protected files have zero Git diff on feature/firebase-r2
   const protectedFiles = [
