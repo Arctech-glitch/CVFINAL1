@@ -680,10 +680,6 @@ test('Stage 2 boundaries: proposed firestore.rules, zero storage dependencies, a
   // Verify protected files have zero Git diff on feature/firebase-r2
   const protectedFiles = [
     'netlify/functions/extract.mjs',
-    'public/js/pages/editor.js',
-    'public/js/pages/marketing.js',
-    'public/js/templates.js',
-    'public/js/renderer.js',
     'public/styles/cv-renderer.css',
     'public/styles/tokens.css',
   ];

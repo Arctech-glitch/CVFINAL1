@@ -43,6 +43,8 @@ export function renderImportPage(root, navigate) {
   let reviewCV = null;
   let selectedTemplateId = 'silicon-modern';
   let extractionConsentAccepted = false;
+  let archiveConsent = false;
+  let archiveNotice = null;
   let persistedExtractionId = null;
   let cloudPersistNotice = null;
 
@@ -88,6 +90,7 @@ export function renderImportPage(root, navigate) {
     error = null;
     persistedExtractionId = null;
     cloudPersistNotice = null;
+    archiveNotice = null;
     isExtracting = true;
     render();
 
@@ -107,10 +110,14 @@ export function renderImportPage(root, navigate) {
         const token = await getValidIdToken();
         if (!token || !getAuthState().user?.emailVerified) throw new Error('Sign in and verify your email before AI extraction.');
         if (!window.confirm('I agree to send these documents to Google Gemini for AI extraction. Do not upload Aadhaar, PAN, passport or other government IDs. Redact unnecessary sensitive information before continuing.')) throw new Error('AI processing consent was not given.');
-        const res = await fetch('/api/extract', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'X-Document-Consent': 'yes' }, body: fd });
+        const res = await fetch('/api/extract', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'X-Document-Consent': 'yes', ...(archiveConsent ? {'X-Archive-Consent': 'yes'} : {}) }, body: fd });
         const contentType = res.headers.get('content-type') || '';
         const payload = contentType.includes('application/json') ? await res.json() : { error: await res.text() };
         if (!res.ok) throw new Error(payload.error || 'Server extraction failed');
+        if (archiveConsent) {
+          const archived = res.headers.get('X-Archive-Status');
+          archiveNotice = archived === 'stored' ? 'Original documents saved privately for up to 30 days.' : 'CV extraction succeeded, but original documents were not archived. Storage is disabled or temporarily unavailable.';
+        }
         extractedRawPayload = payload;
         reviewCV = mapBackendExtractToCVData(payload, selectedTemplateId);
       }
@@ -267,9 +274,14 @@ export function renderImportPage(root, navigate) {
                 <input type="checkbox" id="import-cloud-consent" class="cv-import-consent-checkbox" ${extractionConsentAccepted ? 'checked' : ''} />
                 <div class="cv-import-consent-copy">
                   <strong>Save sanitized extracted CV information to my cloud account</strong>
-                  <span>Optional explicit consent: if checked, only sanitized CV-relevant facts are saved in Cloud Firestore. Original uploaded files and government IDs (Aadhaar/PAN) are not stored. Leave unchecked for temporary local processing only.</span>
+                  <span>Optional explicit consent: if checked, only sanitized CV-relevant facts are saved in Cloud Firestore. Original files are not included in this Firestore save. Separate archive consent below controls private R2 storage. Never upload Aadhaar/PAN or other government IDs.</span>
                 </div>
-              </label>`;
+              </label>
+              <label class="cv-import-consent-box" for="import-archive-consent">
+                <input type="checkbox" id="import-archive-consent" ${archiveConsent ? 'checked' : ''} />
+                <span><strong>Keep original documents privately for up to 30 days (optional)</strong><br>Only successfully processed files are archived. Do not upload government IDs or unredacted sensitive documents. No public link or document gallery is provided. JSON-only local imports are not archived.</span>
+              </label>
+              <button type="button" class="cv-btn cv-btn--secondary cv-btn--sm" id="import-delete-archive">Delete my archived originals</button>`;
           })()}
 
           <div class="cv-continue-action-bar">
@@ -306,7 +318,7 @@ export function renderImportPage(root, navigate) {
 
         <div class="cv-import-fallback">
           <span>Prefer to pick a design first?</span>
-          <a href="#/templates" class="cv-btn cv-btn--secondary cv-btn--sm">Explore 10 Designer Templates</a>
+          <a href="#/templates" class="cv-btn cv-btn--secondary cv-btn--sm">Explore 50 Designer Templates</a>
         </div>
       </div>`;
   };
@@ -315,6 +327,7 @@ export function renderImportPage(root, navigate) {
     const d = reviewCV;
     return `
       <div class="cv-review-container">
+        ${archiveNotice ? `<p role="status" class="cv-card" style="padding:12px">${escapeHtml(archiveNotice)}</p>` : ''}
         <div class="cv-review-header-bar">
           <div class="cv-review-doc-info">
             <span class="cv-selected-file__icon">${icons.fileText(28)}</span>
@@ -479,6 +492,24 @@ export function renderImportPage(root, navigate) {
       };
     }
 
+    const archiveBox = root.querySelector('#import-archive-consent');
+    if (archiveBox) archiveBox.onchange = e => { archiveConsent = Boolean(e.target.checked); };
+    const deleteArchive = root.querySelector('#import-delete-archive');
+    if (deleteArchive) deleteArchive.onclick = async () => {
+      if (!window.confirm('Permanently delete your archived original files? Saved CVs and extracted facts remain.')) return;
+      deleteArchive.disabled = true;
+      try {
+        const token = await getValidIdToken();
+        if (!token) throw new Error('Sign in first.');
+        let more = true, total = 0;
+        for (let i=0; i<10 && more; i++) {
+          const res = await fetch('/api/documents',{method:'DELETE',headers:{Authorization:'Bearer '+token,'X-Delete-Archive':'yes'}});
+          const data = await res.json(); if (!res.ok) throw new Error(data.error || 'Deletion failed.');
+          total += data.deleted; more = data.more;
+        }
+        window.alert(more ? `${total} documents deleted. Repeat to delete remaining originals.` : `${total} archived documents deleted.`);
+      } catch(e) { window.alert(e.message || 'Deletion failed.'); } finally { deleteArchive.disabled=false; }
+    };
     const contBtn = root.querySelector('#import-continue');
     if (contBtn) contBtn.onclick = runExtraction;
   };

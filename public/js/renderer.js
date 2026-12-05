@@ -49,9 +49,10 @@ export function renderCVHtml(cvData, template) {
 
   const effFont = appearance.fontFamily || template.fontFamily || 'inter';
   const effSpacing = appearance.spacingScale || template.spacingScale || 'standard';
-  const primary = appearance.customColor || template.primaryColor;
-  const secondary = appearance.customColor || template.secondaryColor || primary;
-  const accent = appearance.customColor || template.accentColor || primary;
+  const safeColor = v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : null;
+  const primary = safeColor(appearance.customColor) || safeColor(template.primaryColor) || '#2563eb';
+  const secondary = safeColor(appearance.customColor) || safeColor(template.secondaryColor) || primary;
+  const accent = safeColor(appearance.customColor) || safeColor(template.accentColor) || primary;
 
   const fontClass =
     effFont === 'serif' ? 'cv-renderer--font-serif' : effFont === 'system' ? 'cv-renderer--font-system' : 'cv-renderer--font-inter';
@@ -61,7 +62,7 @@ export function renderCVHtml(cvData, template) {
   const headerClass = `cv-renderer__header cv-renderer__header--${template.headerStyle}`;
   const customStyle = `--tpl-primary:${escapeHtml(primary)};--tpl-secondary:${escapeHtml(secondary)};--tpl-accent:${escapeHtml(accent)};`;
 
-  const isPhotoSupported = !!template.photoConfig?.supported && !!personal.photo?.url;
+  const isPhotoSupported = !!template.photoConfig?.supported && /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(personal.photo?.url || '');
 
   const renderProfilePhoto = () => {
     if (!isPhotoSupported || !personal.photo?.url) return '';

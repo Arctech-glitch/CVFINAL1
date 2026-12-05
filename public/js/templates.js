@@ -1,3 +1,5 @@
+import { EXTRA_TEMPLATES } from './template-expansion.js';
+
 export const TEMPLATES_REGISTRY = [
   {
     id: 'apex-executive',
@@ -179,7 +181,10 @@ export const TEMPLATES_REGISTRY = [
     spacingScale: 'standard',
     photoConfig: { supported: true, placement: 'sidebar', defaultShape: 'rounded', size: 'md', aspectRatio: '1:1' },
   },
+  ...EXTRA_TEMPLATES,
 ];
+
+for (const template of TEMPLATES_REGISTRY) template.pages = 'Auto pages';
 
 const TEMPLATE_ALIASES = {
   'template-executive': 'apex-executive',

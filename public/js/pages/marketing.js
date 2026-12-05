@@ -80,7 +80,7 @@ export function renderLandingPage(root) {
       <section class="cv-stats-section">
         <div class="container">
           <div class="cv-stats-grid">
-            <div class="cv-stat-box"><div class="cv-stat-number">10</div><div class="cv-stat-label">Designer Templates</div></div>
+            <div class="cv-stat-box"><div class="cv-stat-number">50</div><div class="cv-stat-label">Designer Templates</div></div>
             <div class="cv-stat-divider"></div>
             <div class="cv-stat-box"><div class="cv-stat-number">100%</div><div class="cv-stat-label">ATS Parser Fidelity</div></div>
             <div class="cv-stat-divider"></div>
@@ -101,7 +101,7 @@ export function renderLandingPage(root) {
           <div class="cv-features-grid">
             <div class="cv-card cv-card--interactive cv-card--p-lg cv-feature-card">
               <div class="cv-feature-icon-wrapper">${icons.layers(24)}</div>
-              <h3 class="cv-feature-card__title">10 Designer Templates</h3>
+              <h3 class="cv-feature-card__title">50 Designer Templates</h3>
               <p class="cv-feature-card__desc">Curated for tech, executive leadership, finance, academia, and creative fields with strict ATS readability.</p>
               <ul class="cv-feature-card__checklist">
                 <li>${icons.checkCircle(16)} 1-page &amp; multi-page optimized</li>
@@ -296,8 +296,8 @@ export function renderTemplatesPage(root, initialFilter = 'all') {
       <section class="cv-templates-header">
         <div class="container">
           <span class="cv-badge cv-badge--md cv-badge--accent">${icons.sparkles(14)} Curated Design System</span>
-          <h1 class="cv-templates-title">Explore 10 Distinct Resume Design Families</h1>
-          <p class="cv-templates-subtitle">Recruiter-approved, art-directed layouts designed with deliberate typography, balanced grid hierarchies, and 100% ATS parser fidelity.</p>
+          <h1 class="cv-templates-title">Explore 50 Distinct Resume Design Families</h1>
+          <p class="cv-templates-subtitle">Recruiter-approved, art-directed layouts designed with deliberate typography, balanced grid hierarchies, and text-first ATS-oriented options.</p>
           <div class="cv-filter-bar">
             <div class="cv-filter-tabs" id="tpl-tabs">
               ${categories

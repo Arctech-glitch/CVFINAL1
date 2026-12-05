@@ -29,3 +29,9 @@ service-account*.json
 *firebase-adminsdk*.json
 node_modules/
 .wrangler/
+
+# Local build and runtime data
+.wrangler-check/
+.wrangler/
+.dev.vars
+.dev.vars.*

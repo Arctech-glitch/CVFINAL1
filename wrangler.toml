@@ -2,3 +2,8 @@ name = "cvforge-cloudflare"
 pages_build_output_dir = "./public"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
+
+# Private R2 bucket: provision before deploying; enable archive after lifecycle is configured.
+[[r2_buckets]]
+binding = "CV_DOCUMENTS"
+bucket_name = "cvforge-private-documents"

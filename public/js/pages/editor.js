@@ -8,6 +8,7 @@ import {
   saveCVToStorage,
 } from '../state.js';
 import { renderCVHtml, sanitizeRichHtml } from '../renderer.js';
+import { paginatePreview, setPaperZoom } from '../paginate.js';
 
 const SECTION_META = [
   { id: 'personal', label: 'Personal' },
@@ -52,20 +53,30 @@ export function renderEditorPage(root, templateIdParam, navigate) {
     }, 220);
   };
 
-  const applyPageGeometry = () => {
+  const applyPageGeometry = (fallback = false) => {
     let styleEl = document.getElementById('cv-print-geometry-style');
     if (!styleEl) {
       styleEl = document.createElement('style');
       styleEl.id = 'cv-print-geometry-style';
       document.head.appendChild(styleEl);
     }
-    styleEl.textContent = `@page { size: ${pageSize === 'letter' ? 'letter' : 'A4'} portrait; margin: 8mm 10mm 10mm 10mm; }`;
+    styleEl.textContent = `@page { size: ${pageSize === 'letter' ? 'letter' : 'A4'} portrait; margin: ${fallback ? '10mm' : '0'}; }`;
   };
 
-  const updatePreviewOnly = () => {
-    const tpl = getTpl();
+  const repaginate = () => {
     const previewRoot = root.querySelector('#cv-preview-root');
-    if (previewRoot) previewRoot.innerHTML = renderCVHtml(cvData, tpl);
+    if (!previewRoot) return;
+    previewRoot.dataset.zoom = String(zoomLevel);
+    paginatePreview(previewRoot, renderCVHtml(cvData, getTpl()), pageSize, ({fallback,pages}) => {
+      applyPageGeometry(fallback);
+      const status = root.querySelector('#paper-status');
+      if (status) status.textContent = fallback ? 'Long entry · browser print pagination' : `${pages} page${pages === 1 ? '' : 's'}${pages > 1 ? ' · continuation layout' : ''}`;
+    });
+  };
+  let paginationFrame;
+  const updatePreviewOnly = () => {
+    cancelAnimationFrame(paginationFrame);
+    paginationFrame = requestAnimationFrame(repaginate);
     scheduleSave();
   };
 
@@ -129,7 +140,7 @@ export function renderEditorPage(root, templateIdParam, navigate) {
     } catch {
       // ignore if offline
     }
-    const cvHtml = renderCVHtml(cvData, tpl);
+    const cvHtml = renderCVHtml(cvData, { ...tpl, layoutEngine: 'single-column', photoConfig: { ...tpl.photoConfig, placement: 'header-right' } });
     const title = `${cvData.personal.fullName || 'CV'} — Resume`;
     const doc = `<!doctype html>
 <html lang="en">
@@ -141,7 +152,7 @@ export function renderEditorPage(root, templateIdParam, navigate) {
 <style>
 ${rendererCss}
 body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:center}
-@media print{body{padding:0;background:#fff}}
+@media print{@page{size:${pageSize === 'letter' ? 'letter' : 'A4'};margin:10mm}body{display:block;padding:0;background:#fff}.cv-renderer,.cv-renderer__body,.cv-renderer__section,.cv-renderer__item{display:block!important;break-inside:auto!important;overflow:visible!important}.cv-renderer__section,.cv-renderer__item{margin-bottom:12px}p,li{widows:3;orphans:3}}
 </style>
 </head>
 <body>${cvHtml}</body>
@@ -707,7 +718,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
             <div class="cv-canvas-bar">
               <div class="cv-canvas-bar__info">${icons.eye(16)} <span>Live Preview • ${escapeHtml(tpl.name)}</span></div>
               <div class="cv-canvas-bar__actions">
-                <span class="cv-canvas-badge">${pageSize.toUpperCase()}</span>
+                <span class="cv-canvas-badge">${pageSize.toUpperCase()}</span><span class="cv-paper-status" id="paper-status" role="status"></span>
                 <div class="cv-zoom-controls">
                   <button type="button" class="cv-zoom-btn" id="zoom-out">−</button>
                   <span class="cv-zoom-level" id="zoom-val">${zoomLevel}%</span>
@@ -718,7 +729,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
             </div>
             <div class="cv-preview-scroll-area">
               <div class="cv-preview-zoom-container" id="cv-preview-root" style="transform:scale(${zoomLevel / 100})">
-                ${renderCVHtml(cvData, tpl)}
+                
               </div>
             </div>
           </section>
@@ -727,6 +738,9 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
       </div>`;
 
     bindEvents();
+    cancelAnimationFrame(paginationFrame);
+    repaginate();
+    document.fonts?.ready.then(() => { if (root.querySelector('#cv-preview-root')) repaginate(); });
   };
 
   const bindEvents = () => {
@@ -1013,7 +1027,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
       zoomLevel = Math.max(60, Math.min(130, val));
       const p = root.querySelector('#cv-preview-root');
       const v = root.querySelector('#zoom-val');
-      if (p) p.style.transform = `scale(${zoomLevel / 100})`;
+      if (p) setPaperZoom(p, zoomLevel);
       if (v) v.textContent = `${zoomLevel}%`;
     };
     root.querySelector('#zoom-out').onclick = () => setZoom(zoomLevel - 10);
@@ -1030,7 +1044,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
     const exitFs = root.querySelector('#ed-exit-fullscreen');
     if (exitFs) exitFs.onclick = () => { isFullscreenPreview = false; render(); };
     const fsPrint = root.querySelector('#ed-fs-print');
-    if (fsPrint) fsPrint.onclick = () => window.print();
+    if (fsPrint) fsPrint.onclick = () => { repaginate(); window.print(); };
 
     const dlHtmlBtn = root.querySelector('#ed-download-html');
     if (dlHtmlBtn) dlHtmlBtn.onclick = downloadStandaloneHtml;
@@ -1049,7 +1063,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
     const fsFromModal = root.querySelector('#export-modal-fullscreen');
     if (fsFromModal) fsFromModal.onclick = () => { isExportModalOpen = false; isFullscreenPreview = true; render(); };
     const printBtn = root.querySelector('#export-modal-print');
-    if (printBtn) printBtn.onclick = () => { isExportModalOpen = false; render(); setTimeout(() => window.print(), 60); };
+    if (printBtn) printBtn.onclick = () => { isExportModalOpen = false; render(); setTimeout(() => { repaginate(); window.print(); }, 60); };
     root.querySelectorAll('[data-modal-size]').forEach((b) => {
       b.onclick = () => { pageSize = b.dataset.modalSize; render(); };
     });
