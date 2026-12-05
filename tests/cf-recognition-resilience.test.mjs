@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runRecognition, groupDocuments, providerError, deadlineError } from '../lib/document-processing/recognition-scheduler.mjs';
+const docs = Array.from({length:5}, (_,index)=>({index,part:{inline_data:{data:'A'.repeat(400_000)}}}));
+const small = docs.slice(0,2).map(d=>({...d,part:{text:'fictional'}}));
+const good = d=>new Map(d.map(x=>[x.index,{name:'Fictional'}]));
+const opts={pause:async()=>{}, log:()=>{}, random:()=>0};
+test('five mixed media documents are split by request weight',()=>{assert.deepEqual(groupDocuments(docs).map(x=>x.length),[2,2,1]);});
+test('503 on initial batch recovers via single-file fallback',async()=>{let calls=0;const r=await runRecognition(small,async d=>{if(++calls===1)throw providerError(503);return good(d);},opts);assert.equal(r.size,2);assert.equal(calls,3);});
+test('504 on a single file retries once',async()=>{let calls=0;const r=await runRecognition(small.slice(0,1),async d=>{if(++calls===1)throw deadlineError();return good(d);},opts);assert.equal(r.size,1);assert.equal(calls,2);});
+test('permanent failed document preserves completed siblings',async()=>{const r=await runRecognition(small,async d=>{if(d.length>1)return null;if(d[0].index===0)throw providerError(503);return good(d);},opts);assert.equal(r.size,1);assert.equal(r.failures.get(0).upstreamStatus,503);});
+test('429 stops all remaining provider requests without losing prior results',async()=>{let calls=0;const r=await runRecognition(docs,async d=>{if(++calls===2)throw providerError(429);return good(d);},opts);assert.equal(r.size,2);assert.equal(calls,2);assert.equal(r.failures.get(4).status,429);});
+test('invalid model / permissions is terminal without retry',async()=>{let calls=0;const r=await runRecognition(docs,async()=>{calls++;throw providerError(404);},opts);assert.equal(calls,1);assert.equal(r.failures.size,5);});
+test('incomplete response retries only missing documents',async()=>{const seen=[];const r=await runRecognition(small,async d=>{seen.push(d.map(x=>x.index));return good(d.slice(0,1));},opts);assert.deepEqual(seen,[[0,1],[1]]);assert.equal(r.size,2);});
+test('explicit null does not retry',async()=>{let calls=0;const r=await runRecognition(small,async d=>{calls++;return new Map(d.map(x=>[x.index,null]));},opts);assert.equal(calls,1);assert.equal(r.size,2);});
+test('call budget is enforced',async()=>{let calls=0;const r=await runRecognition(docs,async()=>{calls++;throw providerError(503);},{...opts,maxCalls:2});assert.equal(calls,2);assert.equal(r.failures.size,5);});
+test('all successful groups return all indices',async()=>{const r=await runRecognition(docs,async d=>good(d),opts);assert.equal(r.size,5);assert.equal(r.failures.size,0);});

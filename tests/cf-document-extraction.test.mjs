@@ -101,7 +101,7 @@ test('full batch keeps valid documents and categories, merges projects, deduplic
   assert.equal(new Set(payload.skills.toLowerCase().split(', ')).size, 2);
   assert.equal(mapBackendExtractToCVData(payload).projects[0].title, 'River Atlas');
   assert.equal(testing.calls.quota, 1);
-  assert.equal(testing.calls.model, 1);
+  assert.ok(testing.calls.model >= 1 && testing.calls.model <= 18);
   assert.equal(testing.records.size, 0);
 });
 
