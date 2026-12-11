@@ -65,10 +65,9 @@ function testEnvironment({ failArchive = false, withoutGemini = false } = {}) {
   const dependencies = {
     verifyUser: async () => ({ uid: 'fictional-user', emailVerified: true }),
     createStore: () => ({
-      acquireExtraction: async()=>{},releaseExtraction:async()=>{},reserveAI:async()=>{},
+      beginExtraction: async()=>{calls.quota++;},releaseExtraction:async()=>{},reserveAI:async()=>{},
       getDocument: async () => null,
-      consumeExtractionQuota: async () => { calls.quota++; },
-      createDocument: async (_collection, _id, log) => calls.logs.push(log),
+      createDocumentWriteOnly: async (_collection, _id, log) => calls.logs.push(log),
     }),
     recognize: (docs, options) => recognizeDocuments(docs, {
       ...options,
