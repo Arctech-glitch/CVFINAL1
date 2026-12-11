@@ -4,6 +4,7 @@ import { openAuthModal } from '../components/auth-modal.js';
 import {
   deleteSavedCV,
   fetchSavedCVs,
+  getCVAllowance,
   fetchSavedExtractions,
   fetchUserProfile,
   saveActiveCVToCloud,
@@ -35,8 +36,10 @@ function formatShortDate(iso) {
 }
 
 export function renderSavedPage(root, navigate) {
+  const scope=sessionSnapshot();let disposed=false;
   let loading = false;
   let busyAction = false;
+  let allowance=null;
   let profile = null;
   let cvs = [];
   let extractions = [];
@@ -49,11 +52,14 @@ export function renderSavedPage(root, navigate) {
     errorMsg = '';
     render();
     try {
-      const [prof, cvList, extList] = await Promise.all([
+      const [prof, cvList, extList, ent] = await Promise.all([
         fetchUserProfile(),
         fetchSavedCVs(),
         fetchSavedExtractions(),
+        getCVAllowance(),
       ]);
+      if(disposed||!sessionCurrent(scope))return;
+      allowance=ent;
       profile = prof;
       cvs = cvList;
       extractions = extList;
@@ -73,7 +79,7 @@ export function renderSavedPage(root, navigate) {
           <div class="cv-feature-icon-wrapper">${icons.cloud(24)}</div>
           <h1 class="cv-saved-title">Cloud Saved CVs</h1>
           <p class="cv-saved-subtitle">
-            You are currently working in <strong>Guest Mode</strong>. Your active CV draft continues to save automatically in your browser’s local storage without needing an account.
+            You are currently working in <strong>Guest Mode</strong>. Guest drafts are temporary; sign in to preserve your CV across sessions.
           </p>
           <p class="cv-saved-subtitle" style="margin-top:8px;">
             Sign in with a verified account to save multiple CVs to Cloud Firestore and access them anytime.
@@ -117,7 +123,7 @@ export function renderSavedPage(root, navigate) {
           <div class="cv-saved-header">
             <div>
               <span class="cv-badge cv-badge--md cv-badge--accent">${icons.cloud(14)} Cloud Firestore Workspace</span>
-              <h1 class="cv-saved-title">Saved CVs &amp; Account</h1>
+              <h1 class="cv-saved-title">Saved CVs &amp; Account</h1><p>${allowance?escapeHtml(`CV creations: ${allowance.used}/${allowance.limit} · ${allowance.remaining} remaining`):""}</p>
               <p class="cv-saved-subtitle">Manage your cloud-saved resumes, profile details, and consented extraction records.</p>
             </div>
             <button type="button" class="cv-btn cv-btn--ghost cv-btn--sm" id="saved-refresh-btn" ${loading || busyAction ? 'disabled' : ''}>
@@ -376,6 +382,7 @@ export function renderSavedPage(root, navigate) {
   };
 
   const render = () => {
+    if(disposed||!sessionCurrent(scope))return;
     const state = getAuthState();
     if (!state.user) {
       root.innerHTML = renderGuestView();
@@ -402,5 +409,7 @@ export function renderSavedPage(root, navigate) {
   });
 
   render();
-  return () => unsubscribe();
+  return () => {disposed=true;unsubscribe();profile=null;cvs=[];extractions=[];};
 }
+
+import {sessionSnapshot,sessionCurrent} from '../session-security.js';

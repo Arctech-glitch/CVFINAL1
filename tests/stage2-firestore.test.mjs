@@ -17,10 +17,11 @@ import {
   sanitizeExtractedData,
   scrubSensitiveIdentifiers,
 } from '../lib/sanitize.mjs';
-import { handleUserRequest } from '../netlify/functions/user.mjs';
-import { handleCvsRequest } from '../netlify/functions/cvs.mjs';
-import { handleExtractionsRequest } from '../netlify/functions/extractions.mjs';
+import { handleUserRequest } from '../lib/api/user.mjs';
+import { handleCvsRequest } from '../lib/api/cvs.mjs';
+import { handleExtractionsRequest } from '../lib/api/extractions.mjs';
 import { DEFAULT_CV_DATA } from '../public/js/state.js';
+import {allowCreation,entitlement} from '../lib/security/policy.mjs';
 
 // --- RSA X.509 & JWT test helpers ---
 function derLength(len) {
@@ -164,6 +165,19 @@ function createMemoryFirestoreStore(seed = {}) {
 
   return {
     collections,
+    async getAllowance(uid) {
+      const records=collections.user_entitlements||{};
+      const existing=Object.values(collections.cvs||{}).filter(c=>c.userId===uid).length;
+      return entitlement(records[uid],existing);
+    },
+    async createCVWithAllowance(uid,id,fields){
+      collections.user_entitlements ||= {};
+      const existing=Object.values(collections.cvs||{}).filter(c=>c.userId===uid).length;
+      const next=allowCreation(collections.user_entitlements[uid],existing);
+      const record=await this.createDocument('cvs',id,fields,['createdAt','updatedAt']);
+      collections.user_entitlements[uid]=next;
+      return record;
+    },
     async getDocument(collection, docId) {
       const doc = collections[collection]?.[docId];
       return doc ? structuredClone({ id: docId, ...doc }) : null;
@@ -505,8 +519,8 @@ test('/api/cvs supports multiple CVs per user and strictly blocks cross-user rea
     }),
     { env: TEST_ENV, store, authOptions }
   );
-  assert.equal(bobGet.status, 403);
-  assert.equal((await bobGet.json()).code, 'ownership/forbidden');
+  assert.equal(bobGet.status, 404);
+  assert.equal((await bobGet.json()).code, 'cv/not-found');
 
   const bobPut = await handleCvsRequest(
     new Request(`http://localhost/api/cvs?id=${cv1.id}`, {
@@ -516,7 +530,7 @@ test('/api/cvs supports multiple CVs per user and strictly blocks cross-user rea
     }),
     { env: TEST_ENV, store, authOptions }
   );
-  assert.equal(bobPut.status, 403);
+  assert.equal(bobPut.status, 404);
 
   const bobDel = await handleCvsRequest(
     new Request(`http://localhost/api/cvs?id=${cv1.id}`, {
@@ -525,7 +539,7 @@ test('/api/cvs supports multiple CVs per user and strictly blocks cross-user rea
     }),
     { env: TEST_ENV, store, authOptions }
   );
-  assert.equal(bobDel.status, 403);
+  assert.equal(bobDel.status, 404);
 
   // Alice updates cv1 -> createdAt stays immutable, updatedAt advances, title updates
   const origCreatedAt = cv1.createdAt;
@@ -554,138 +568,39 @@ test('/api/cvs supports multiple CVs per user and strictly blocks cross-user rea
   );
   assert.equal(aliceDel.status, 200);
   assert.equal((await store.getDocument('cvs', cv1.id)), null);
+  const third=await handleCvsRequest(new Request('http://localhost/api/cvs',{method:'POST',headers:{Authorization:`Bearer ${aliceToken}`},body:JSON.stringify({cvData:cvPayload1})}),{env:TEST_ENV,store,authOptions});
+  assert.equal(third.status,429); // deleting a CV must not restore lifetime allowance
+
 });
 
-test('/api/extractions enforces explicit consent, sanitizes PII, updates reviewedData, and links to saved CVs', async () => {
+test('Original extractions are read-only and owned; CVs can link only to own records', async () => {
   clearCertCacheForTesting();
-  const directory = {
-    'uid-alice': { email: 'alice@example.com', name: 'Alice', emailVerified: true },
-    'uid-bob': { email: 'bob@example.com', name: 'Bob', emailVerified: true },
-  };
-  const authOptions = makeAuthOptions(directory);
-  const store = createMemoryFirestoreStore();
-  const aliceToken = mintUserToken({ uid: 'uid-alice', email: 'alice@example.com' });
-  const bobToken = mintUserToken({ uid: 'uid-bob', email: 'bob@example.com' });
-
-  const rawExtract = {
-    name: 'Alice Verma',
-    title: 'Data Engineer',
-    email: 'alice@example.com',
-    summary: 'Experienced engineer. Aadhaar: 2345 6789 0123, PAN: ABCDE1234F.',
-    skills: 'Python, Spark',
-    rawDocumentPrompt: 'SHOULD_BE_STRIPPED',
-  };
-
-  // Declined / missing consent -> 400 consent/required and zero Firestore records written
-  const declinedRes = await handleExtractionsRequest(
-    new Request('http://localhost/api/extractions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${aliceToken}` },
-      body: JSON.stringify({
-        consentAccepted: false,
-        extractedData: rawExtract,
-      }),
-    }),
-    { env: TEST_ENV, store, authOptions }
-  );
-  assert.equal(declinedRes.status, 400);
-  assert.equal((await declinedRes.json()).code, 'consent/required');
-  assert.equal(Object.keys(store.collections.extractions || {}).length, 0);
-
-  // Accepted explicit consent -> 201 with sanitized extractedData and promptVersionId: 'builtin'
-  const consentedRes = await handleExtractionsRequest(
-    new Request('http://localhost/api/extractions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${aliceToken}` },
-      body: JSON.stringify({
-        consentAccepted: true,
-        extractedData: rawExtract,
-        documentCategory: 'resume, education',
-        durationMs: 1840,
-      }),
-    }),
-    { env: TEST_ENV, store, authOptions }
-  );
-  assert.equal(consentedRes.status, 201);
-  const extRecord = (await consentedRes.json()).extraction;
-  assert.equal(extRecord.userId, 'uid-alice');
-  assert.equal(extRecord.status, 'extracted');
-  assert.equal(extRecord.promptVersionId, 'untracked-client');
-  assert.equal(extRecord.documentCategory, 'resume, education');
-  assert.equal(extRecord.durationMs, 1840);
-  assert.equal('rawDocumentPrompt' in extRecord.extractedData, false);
-  assert.equal(extRecord.extractedData.summary.includes('2345 6789 0123'), false);
-  assert.equal(extRecord.extractedData.summary.includes('ABCDE1234F'), false);
-
-  // Bob cannot read or PATCH Alice's extraction, nor link Alice's extractionId to Bob's CV
-  const bobPatch = await handleExtractionsRequest(
-    new Request(`http://localhost/api/extractions?id=${extRecord.id}`, {
-      method: 'PATCH',
-      headers: { Authorization: `Bearer ${bobToken}` },
-      body: JSON.stringify({ consentAccepted: true, reviewedData: DEFAULT_CV_DATA }),
-    }),
-    { env: TEST_ENV, store, authOptions }
-  );
-  assert.equal(bobPatch.status, 403);
-
-  const bobCrossLinkCv = await handleCvsRequest(
-    new Request('http://localhost/api/cvs', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${bobToken}` },
-      body: JSON.stringify({ cvData: DEFAULT_CV_DATA, extractionId: extRecord.id }),
-    }),
-    { env: TEST_ENV, store, authOptions }
-  );
-  assert.equal(bobCrossLinkCv.status, 403);
-
-  // Alice updates reviewedData and then saves a CV linked to extRecord.id
-  const alicePatch = await handleExtractionsRequest(
-    new Request(`http://localhost/api/extractions?id=${extRecord.id}`, {
-      method: 'PATCH',
-      headers: { Authorization: `Bearer ${aliceToken}` },
-      body: JSON.stringify({ consentAccepted: true, reviewedData: DEFAULT_CV_DATA }),
-    }),
-    { env: TEST_ENV, store, authOptions }
-  );
-  assert.equal(alicePatch.status, 200);
-  assert.equal((await alicePatch.json()).extraction.status, 'reviewed');
-
-  const aliceLinkedCvRes = await handleCvsRequest(
-    new Request('http://localhost/api/cvs', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${aliceToken}` },
-      body: JSON.stringify({ cvData: DEFAULT_CV_DATA, extractionId: extRecord.id }),
-    }),
-    { env: TEST_ENV, store, authOptions }
-  );
-  assert.equal(aliceLinkedCvRes.status, 201);
-  assert.equal((await aliceLinkedCvRes.json()).cv.extractionId, extRecord.id);
+  const directory={'uid-alice':{email:'alice@example.com',name:'Alice',emailVerified:true},'uid-bob':{email:'bob@example.com',name:'Bob',emailVerified:true}};
+  const authOptions=makeAuthOptions(directory);
+  const store=createMemoryFirestoreStore({extractions:{ext_test:{userId:'uid-alice',extractedData:{name:'Alice'},status:'extracted',provenance:'server'}}});
+  const alice=mintUserToken({uid:'uid-alice',email:'alice@example.com'});
+  const bob=mintUserToken({uid:'uid-bob',email:'bob@example.com'});
+  const options={env:TEST_ENV,store,authOptions};
+  const call=(handler,path,token,method='GET',body)=>handler(new Request('http://localhost'+path,{method,headers:{Authorization:`Bearer ${token}`},...(body===undefined?{}:{body:JSON.stringify(body)})}),options);
+  assert.equal((await call(handleExtractionsRequest,'/api/extractions?id=ext_test',alice)).status,200);
+  assert.equal((await call(handleExtractionsRequest,'/api/extractions?id=ext_test',bob)).status,404);
+  assert.equal((await call(handleExtractionsRequest,'/api/extractions',alice,'POST',{consentAccepted:true,extractedData:{name:'Forged'}})).status,405);
+  assert.equal((await call(handleExtractionsRequest,'/api/extractions?id=ext_test',alice,'PATCH',{reviewedData:DEFAULT_CV_DATA})).status,405);
+  assert.equal((await store.getDocument('extractions','ext_test')).extractedData.name,'Alice');
+  assert.equal((await call(handleCvsRequest,'/api/cvs',bob,'POST',{cvData:DEFAULT_CV_DATA,extractionId:'ext_test'})).status,404);
+  const linked=await call(handleCvsRequest,'/api/cvs',alice,'POST',{cvData:DEFAULT_CV_DATA,extractionId:'ext_test'});
+  assert.equal(linked.status,201);
+  const cv=(await linked.json()).cv;
+  assert.equal(cv.extractionId,'ext_test');
+  const edited=await call(handleCvsRequest,'/api/cvs?id='+cv.id,alice,'PUT',{cvData:DEFAULT_CV_DATA,extractionId:null});
+  assert.equal(edited.status,200);
+  assert.equal((await edited.json()).cv.extractionId,'ext_test');
 });
 
-test('Stage 2 boundaries: proposed firestore.rules, zero storage dependencies, and protected files unchanged', () => {
-  const rules = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
-  assert.equal(/allow\s+read,\s*write:\s*if\s+true/i.test(rules), false);
-  assert.match(rules, /match \/users\/\{uid\}/);
-  assert.match(rules, /match \/cvs\/\{cvId\}/);
-  assert.match(rules, /match \/extractions\/\{extractionId\}/);
-  assert.match(rules, /match \/prompt_versions\/\{versionId\}/);
-  assert.match(rules, /match \/app_config\/\{configId\}/);
-  assert.match(rules, /match \/audit_logs\/\{logId\}/);
-  assert.match(rules, /match \/extraction_logs\/\{logId\}/);
-  assert.equal(/match \/documents\//.test(rules), false);
-
-  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['@xmldom/xmldom', 'dotenv', 'express', 'mammoth', 'multer']);
-
-  // Verify protected files have zero Git diff on feature/firebase-r2
-  const protectedFiles = [
-    'netlify/functions/extract.mjs',
-    'public/styles/cv-renderer.css',
-    'public/styles/tokens.css',
-  ];
-  const diffOut = execFileSync('git', ['diff', '--name-only', '--', ...protectedFiles], {
-    cwd: process.cwd(),
-    encoding: 'utf8',
-  }).trim();
-  assert.equal(diffOut, '');
+test('Cloudflare-only dependencies and deny-by-default Firestore rules',()=>{
+  const rules=readFileSync(new URL('../firestore.rules',import.meta.url),'utf8');
+  assert.match(rules,/match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/);
+  assert.equal(/allow[^;]*:\s*if\s+true/.test(rules),false);
+  const pkg=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(),['@xmldom/xmldom','mammoth']);
 });

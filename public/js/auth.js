@@ -1,4 +1,5 @@
-import { clearActiveCloudMeta } from './state.js';
+import { clearPrivateDraft } from './state.js';
+import {changeSession} from './session-security.js';
 
 // Pinned Firebase Modular Web SDK version (Safeguard #3)
 export const FIREBASE_WEB_SDK_VERSION = '11.6.0';
@@ -45,6 +46,7 @@ async function ensureServerUserProfile(fbUser, normalized) {
 
 function notify() {
   const snapshot = getAuthState();
+  if(changeSession(snapshot.user?.uid||null))clearPrivateDraft();
   for (const fn of listeners) {
     try {
       fn(snapshot);
@@ -168,6 +170,7 @@ async function syncFirebaseUser(fbUser, { forceTokenRefresh = false } = {}) {
 
   try {
     const serverUser = await verifySessionWithServer(fbUser, forceTokenRefresh);
+    if(authInstance?.currentUser?.uid!==fbUser.uid)return null;
     const normalized = normalizeClientUser(fbUser, serverUser);
     authState = {
       ...authState,
@@ -196,6 +199,7 @@ async function syncFirebaseUser(fbUser, { forceTokenRefresh = false } = {}) {
       return null;
     }
 
+    if(authInstance?.currentUser?.uid!==fbUser.uid)return null;
     // Transient server error: fall back conservatively to client state without granting verified status blindly
     const fallbackUser = normalizeClientUser(fbUser, null);
     authState = {
@@ -245,7 +249,7 @@ export function initAuth() {
       authInstance = authMod.getAuth(app);
 
       try {
-        await authMod.setPersistence(authInstance, authMod.browserLocalPersistence);
+        await authMod.setPersistence(authInstance, authMod.browserSessionPersistence);
       } catch {
         // Ignore if browser restricts localStorage persistence (e.g. strict private mode)
       }
@@ -347,11 +351,7 @@ export async function loginWithEmail({ email, password }) {
     throw err;
   }
 
-  const cred = await firebaseSdk.signInWithEmailAndPassword(
-    authInstance,
-    cleanEmail,
-    cleanPassword
-  );
+  const cred = await resolveMfa(()=>firebaseSdk.signInWithEmailAndPassword(authInstance,cleanEmail,cleanPassword));
   await cred.user.reload();
   const user = await syncFirebaseUser(cred.user, { forceTokenRefresh: true });
   return { user };
@@ -364,7 +364,7 @@ export async function loginWithGoogle() {
   const provider = new firebaseSdk.GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
 
-  const cred = await firebaseSdk.signInWithPopup(authInstance, provider);
+  const cred = await resolveMfa(()=>firebaseSdk.signInWithPopup(authInstance,provider));
   const user = await syncFirebaseUser(cred.user, { forceTokenRefresh: true });
   return { user };
 }
@@ -395,13 +395,15 @@ export async function refreshEmailVerification() {
   return syncFirebaseUser(current, { forceTokenRefresh: true });
 }
 
-export async function logoutUser() {
+export async function logoutUser(broadcast=true) {
+  if(broadcast) logoutChannel?.postMessage("logout");
   await initAuth();
   if (authInstance && firebaseSdk) {
     await firebaseSdk.signOut(authInstance);
   }
   syncedProfileUid = null;
-  clearActiveCloudMeta();
+  clearPrivateDraft();
+  changeSession(null);
   authState = {
     ...authState,
     status: authState.configured ? 'guest' : 'unconfigured',
@@ -416,3 +418,8 @@ export async function getValidIdToken(forceRefresh = false) {
   if (!authInstance?.currentUser) return null;
   return authInstance.currentUser.getIdToken(forceRefresh);
 }
+
+const logoutChannel=typeof window!=='undefined'&&typeof BroadcastChannel==='function'?new BroadcastChannel('cvforge-logout-v3'):null;
+if(logoutChannel)logoutChannel.onmessage=e=>{if(e.data==='logout')logoutUser(false).catch(()=>{clearPrivateDraft();changeSession(null);});};
+
+async function resolveMfa(signIn){try{return await signIn();}catch(e){if(e.code!=='auth/multi-factor-auth-required')throw e;const resolver=firebaseSdk.getMultiFactorResolver(authInstance,e);const hint=resolver.hints.find(h=>h.factorId==='totp');if(!hint)throw Error('A supported TOTP second factor is required.');const code=window.prompt('Enter your authenticator code');if(!code||!/^\d{6}$/.test(code.trim()))throw Error('Authentication cancelled or invalid code.');return resolver.resolveSignIn(firebaseSdk.TotpMultiFactorGenerator.assertionForSignIn(hint.uid,code.trim()));}}

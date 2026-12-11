@@ -1,9 +1,13 @@
 export const STORAGE_KEY = 'cvforge_active_document';
 export const CLOUD_META_STORAGE_KEY = 'cvforge_active_cloud_meta';
+const memory=new Map();
+const privateStorage={getItem:k=>memory.get(k)||null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
+export function clearPrivateDraft(){memory.clear();for(const k of [STORAGE_KEY,CLOUD_META_STORAGE_KEY]){try{localStorage.removeItem(k);}catch{}}}
+clearPrivateDraft();
 
 export function loadActiveCloudMeta() {
   try {
-    const raw = localStorage.getItem(CLOUD_META_STORAGE_KEY);
+    const raw = privateStorage.getItem(CLOUD_META_STORAGE_KEY);
     if (!raw) return { cloudCvId: null, localCvId: null, extractionId: null };
     const parsed = JSON.parse(raw);
     return {
@@ -18,7 +22,7 @@ export function loadActiveCloudMeta() {
 
 export function saveActiveCloudMeta(meta) {
   try {
-    localStorage.setItem(
+    privateStorage.setItem(
       CLOUD_META_STORAGE_KEY,
       JSON.stringify({
         cloudCvId: meta?.cloudCvId || null,
@@ -34,7 +38,7 @@ export function saveActiveCloudMeta(meta) {
 
 export function clearActiveCloudMeta() {
   try {
-    localStorage.removeItem(CLOUD_META_STORAGE_KEY);
+    privateStorage.removeItem(CLOUD_META_STORAGE_KEY);
   } catch {
     // ignore storage errors
   }
@@ -300,7 +304,7 @@ export function normalizeCVData(raw) {
 
 export function loadSavedCV() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = privateStorage.getItem(STORAGE_KEY);
     return raw ? normalizeCVData(JSON.parse(raw)) : structuredClone(DEFAULT_CV_DATA);
   } catch {
     return structuredClone(DEFAULT_CV_DATA);
@@ -309,7 +313,7 @@ export function loadSavedCV() {
 
 export function saveCVToStorage(cvData) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(cvData));
+    privateStorage.setItem(STORAGE_KEY, JSON.stringify(cvData));
     return true;
   } catch {
     return false;

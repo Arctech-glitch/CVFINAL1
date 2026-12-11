@@ -40,6 +40,7 @@ export default {
       return await extract(request, { ...env, R2_ARCHIVE_ENABLED: 'true', GEMINI_API_KEY: 'fictional' }, {
         verifyUser: async () => ({ uid, emailVerified: true }),
         createStore: () => ({
+      acquireExtraction: async()=>{},releaseExtraction:async()=>{},reserveAI:async()=>{},
           getDocument: async () => null,
           consumeExtractionQuota: async () => {},
           createDocument: async () => {},

@@ -16,8 +16,8 @@ import {
   requireVerifiedEmail,
   verifyFirebaseIdToken,
 } from '../lib/firebase-auth-verify.mjs';
-import authConfigHandler from '../netlify/functions/auth-config.mjs';
-import authSessionHandler from '../netlify/functions/auth-session.mjs';
+import authConfigHandler from '../lib/api/auth-config.mjs';
+import authSessionHandler from '../lib/api/auth-session.mjs';
 import {
   EXPECTED_PROJECT_ID,
   FIREBASE_WEB_SDK_VERSION,
@@ -539,213 +539,17 @@ test('Frontend auth constants and guest CV state helpers preserve safeguards and
   assert.deepEqual(mapped.skills, ['JavaScript', 'HTML', 'CSS']);
 });
 
-function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close((err) => (err ? reject(err) : resolve(port)));
-    });
-    srv.on('error', reject);
-  });
-}
-
-test('server.js and netlify.toml route definitions preserve /api/extract and mount Stage 1 auth routes', () => {
-  const serverSource = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
-  assert.equal(serverSource.includes('process.exit(1)'), false);
-  assert.match(serverSource, /GEMINI_API_KEY missing\./);
-  assert.match(serverSource, /app\.post\('\/api\/extract'/);
-  assert.match(serverSource, /app\.get\('\/api\/auth-config'/);
-  assert.match(serverSource, /app\.get\('\/api\/auth-session'/);
-
-  const netlifyToml = readFileSync(new URL('../netlify.toml', import.meta.url), 'utf8');
-  assert.match(netlifyToml, /from = "\/api\/extract"/);
-  assert.match(netlifyToml, /from = "\/api\/auth-config"/);
-  assert.match(netlifyToml, /from = "\/api\/auth-session"/);
-});
-
-function invokeExpressApp(app, { method = 'GET', url = '/', headers = {} } = {}) {
-  return new Promise((resolve, reject) => {
-    const socket = new Duplex({
-      read() {},
-      write(_chunk, _enc, cb) {
-        cb();
-      },
-    });
-    const req = new http.IncomingMessage(socket);
-    req.method = method;
-    req.url = url;
-    req.headers = Object.fromEntries(
-      Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])
-    );
-    req.push(null);
-
-    const res = new http.ServerResponse(req);
-    const chunks = [];
-    const origWrite = res.write.bind(res);
-    const origEnd = res.end.bind(res);
-
-    res.write = (chunk, encoding, cb) => {
-      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
-      return origWrite(chunk, encoding, cb);
-    };
-    res.end = (chunk, encoding, cb) => {
-      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
-      origEnd(chunk, encoding, cb);
-      const raw = Buffer.concat(chunks).toString('utf8');
-      const splitIdx = raw.indexOf('\r\n\r\n');
-      const bodyText = splitIdx >= 0 ? raw.slice(splitIdx + 4) : raw;
-      resolve({
-        status: res.statusCode,
-        headers: res.getHeaders(),
-        bodyText,
-        json: () => JSON.parse(bodyText),
-      });
-    };
-
-    try {
-      app(req, res);
-    } catch (err) {
-      reject(err);
-    }
-  });
-}
-
-function loadServerExpressAppWithEnv(envOverrides) {
-  const req = createRequire(import.meta.url);
-  const dotenv = req('dotenv');
-  const express = req('express');
-  const serverPath = req.resolve('../server.js');
-
-  const origDotenvConfig = dotenv.config;
-  const origListen = express.application.listen;
-  const savedEnv = {};
-  for (const key of Object.keys(envOverrides)) {
-    savedEnv[key] = process.env[key];
-    if (envOverrides[key] === undefined) delete process.env[key];
-    else process.env[key] = envOverrides[key];
-  }
-
-  let capturedApp = null;
-  dotenv.config = () => ({ parsed: {} });
-  express.application.listen = function () {
-    capturedApp = this;
-    return { close() {} };
-  };
-  delete req.cache[serverPath];
-
-  try {
-    req(serverPath);
-    assert.ok(capturedApp, 'Expected server.js to initialize Express app and call app.listen');
-    return capturedApp;
-  } finally {
-    dotenv.config = origDotenvConfig;
-    express.application.listen = origListen;
-    delete req.cache[serverPath];
-    for (const key of Object.keys(envOverrides)) {
-      if (savedEnv[key] === undefined) delete process.env[key];
-      else process.env[key] = savedEnv[key];
-    }
-  }
-}
-
-test('Express server.js starts cleanly as a child process when GEMINI_API_KEY is missing', async (t) => {
-  if (!existsSync(new URL('../node_modules/express', import.meta.url))) {
-    t.skip('node_modules/express is not installed');
-    return;
-  }
-
-  const port = await getFreePort();
-  const child = spawn(process.execPath, ['server.js'], {
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      PORT: String(port),
-      GEMINI_API_KEY: '',
-      FIREBASE_PROJECT_ID: 'cvforge-2c4c1',
-      FIREBASE_WEB_API_KEY: 'AIzaSySyntheticTestWebApiKey',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
-  let stderrOut = '';
-  child.stderr.on('data', (chunk) => {
-    stderrOut += String(chunk);
-  });
-
-  try {
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Express startup timed out without GEMINI_API_KEY')), 15000);
-      child.stdout.on('data', (chunk) => {
-        if (String(chunk).includes(String(port))) {
-          clearTimeout(timer);
-          resolve();
-        }
-      });
-      child.once('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Express exited prematurely without GEMINI_API_KEY (code ${code}): ${stderrOut}`));
-      });
-    });
-
-    assert.match(stderrOut, /GEMINI_API_KEY is not configured/i);
-  } finally {
-    child.kill();
-    await new Promise((resolve) => child.once('close', resolve));
-  }
-});
-
-test('Express server.js routes handle missing vs configured GEMINI_API_KEY while keeping auth functional', async (t) => {
-  if (!existsSync(new URL('../node_modules/express', import.meta.url))) {
-    t.skip('node_modules/express is not installed');
-    return;
-  }
-
-  // 1) Without GEMINI_API_KEY: auth endpoints work, /api/extract returns 503 configuration error
-  const appWithoutGemini = loadServerExpressAppWithEnv({
-    GEMINI_API_KEY: undefined,
-    FIREBASE_PROJECT_ID: 'cvforge-2c4c1',
-    FIREBASE_WEB_API_KEY: 'AIzaSySyntheticTestWebApiKey',
-    FIREBASE_SERVICE_ACCOUNT_B64: 'SYNTHETIC_SECRET_NEVER_LEAK',
-  });
-
-  const origEnvProj = process.env.FIREBASE_PROJECT_ID;
-  const origEnvWebKey = process.env.FIREBASE_WEB_API_KEY;
-  process.env.FIREBASE_PROJECT_ID = 'cvforge-2c4c1';
-  process.env.FIREBASE_WEB_API_KEY = 'AIzaSySyntheticTestWebApiKey';
-
-  try {
-    const cfgRes = await invokeExpressApp(appWithoutGemini, { method: 'GET', url: '/api/auth-config' });
-    assert.equal(cfgRes.status, 200);
-    assert.equal(cfgRes.headers['cache-control'], 'no-store');
-    const cfgBody = cfgRes.json();
-    assert.equal(cfgBody.configured, true);
-    assert.equal(cfgBody.firebaseConfig.projectId, 'cvforge-2c4c1');
-    assert.equal(JSON.stringify(cfgBody).includes('SYNTHETIC_SECRET_NEVER_LEAK'), false);
-
-    const sessRes = await invokeExpressApp(appWithoutGemini, { method: 'GET', url: '/api/auth-session' });
-    assert.equal(sessRes.status, 401);
-    assert.equal(sessRes.json().code, 'auth/missing-token');
-
-    const noKeyExtractRes = await invokeExpressApp(appWithoutGemini, { method: 'POST', url: '/api/extract' });
-    assert.equal(noKeyExtractRes.status, 503);
-    assert.equal(noKeyExtractRes.json().error, 'Server configuration: GEMINI_API_KEY missing.');
-
-    // 2) With GEMINI_API_KEY configured: normal /api/extract behavior is preserved (400 when no files uploaded)
-    const appWithGemini = loadServerExpressAppWithEnv({
-      GEMINI_API_KEY: 'synthetic-configured-gemini-key',
-      FIREBASE_PROJECT_ID: 'cvforge-2c4c1',
-      FIREBASE_WEB_API_KEY: 'AIzaSySyntheticTestWebApiKey',
-    });
-
-    const configuredExtractRes = await invokeExpressApp(appWithGemini, { method: 'POST', url: '/api/extract' });
-    assert.equal(configuredExtractRes.status, 400);
-    assert.equal(configuredExtractRes.json().error, 'Koi file nahi mili.');
-  } finally {
-    if (origEnvProj === undefined) delete process.env.FIREBASE_PROJECT_ID;
-    else process.env.FIREBASE_PROJECT_ID = origEnvProj;
-    if (origEnvWebKey === undefined) delete process.env.FIREBASE_WEB_API_KEY;
-    else process.env.FIREBASE_WEB_API_KEY = origEnvWebKey;
-  }
+test('Cloudflare-only runtime protects auth and extraction routes', async () => {
+  for(const file of ['server.js','netlify.toml','netlify']) assert.equal(existsSync(new URL('../'+file,import.meta.url)),false);
+  const {onRequest}=await import('../functions/api/[[path]].js');
+  const env={FIREBASE_PROJECT_ID:'cvforge-2c4c1',FIREBASE_WEB_API_KEY:'AIzaSySyntheticTestWebApiKey'};
+  const send=(path,method='GET')=>onRequest({request:new Request('http://localhost'+path,{method}),env});
+  const config=await send('/api/auth-config');
+  assert.equal(config.status,200);
+  assert.equal(config.headers.get('cache-control'),'no-store');
+  assert.equal((await config.json()).firebaseConfig.projectId,'cvforge-2c4c1');
+  assert.equal((await send('/api/auth-session')).status,401);
+  assert.equal((await send('/api/extract','POST')).status,401);
+  assert.equal((await send('/api/admin')).status,401);
+  assert.equal((await send('/api/nonexistent')).status,404);
 });

@@ -65,6 +65,7 @@ function testEnvironment({ failArchive = false, withoutGemini = false } = {}) {
   const dependencies = {
     verifyUser: async () => ({ uid: 'fictional-user', emailVerified: true }),
     createStore: () => ({
+      acquireExtraction: async()=>{},releaseExtraction:async()=>{},reserveAI:async()=>{},
       getDocument: async () => null,
       consumeExtractionQuota: async () => { calls.quota++; },
       createDocument: async (_collection, _id, log) => calls.logs.push(log),
@@ -126,11 +127,11 @@ test('rejects the batch when no files remain, and enforces authentication, conse
   const { send, calls } = testEnvironment();
   await assert.rejects(send(fixtures, { consent: false }), { status: 400 });
   await assert.rejects(send([...fixtures, ...fixtures]), { status: 400 });
-  await assert.rejects(send([new File([new Uint8Array(4 * 1024 * 1024 + 1)], 'large.txt')]), { status: 400 });
+  await assert.rejects(send([new File([new Uint8Array(1024 * 1024 + 1)], 'large.txt')]), { status: 413 });
   const invalid = await send([new File(['wrong'], 'wrong.pdf')]);
   assert.equal(invalid.status, 422);
   assert.equal((await invalid.json()).processing.succeeded, 0);
-  assert.equal(calls.quota, 0);
+  assert.equal(calls.quota, 3); // count authenticated attempts before parsing
   assert.equal(calls.model, 0);
 });
 

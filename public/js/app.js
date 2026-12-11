@@ -340,7 +340,7 @@ function renderRoute() {
   } else if (route.segments[0] === 'saved') {
     currentCleanup = renderSavedPage(pageRoot, navigate);
   } else if (route.segments[0] === 'editor') {
-    renderEditorPage(pageRoot, route.segments[1] || 'silicon-modern', navigate);
+    currentCleanup=renderEditorPage(pageRoot, route.segments[1] || 'silicon-modern', navigate);
   } else {
     pageRoot.innerHTML = `
       <div style="text-align:center;padding:96px 24px">
@@ -356,6 +356,6 @@ function renderRoute() {
 window.addEventListener('hashchange', renderRoute);
 window.addEventListener('DOMContentLoaded', () => {
   renderRoute();
-  subscribeAuthState(() => updateAuthUiInPlace());
+  let uid=null;subscribeAuthState(s=>{const next=s.user?.uid||null;if(next!==uid){uid=next;location.hash='#/saved';renderRoute();}else updateAuthUiInPlace();});
   initAuth();
 });

@@ -7,14 +7,18 @@ import {
 } from './state.js';
 
 async function authorizedJsonFetch(url, { method = 'GET', body } = {}) {
+  const scope=sessionSnapshot();
   const token = await getValidIdToken();
+  assertSession(scope);
   if (!token) {
     const err = new Error('Please sign in to access cloud features.');
     err.code = 'auth/missing-token';
     throw err;
   }
 
-  const res = await fetch(url, {
+  const {controller,release}=scopedController();
+  let res;try{res=await fetch(url, {
+    signal:controller.signal,
     method,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -22,7 +26,8 @@ async function authorizedJsonFetch(url, { method = 'GET', body } = {}) {
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  });
+  });}finally{release();}
+  assertSession(scope);
 
   let data = null;
   try {
@@ -38,6 +43,7 @@ async function authorizedJsonFetch(url, { method = 'GET', body } = {}) {
     throw err;
   }
 
+  assertSession(scope);
   return data;
 }
 
@@ -92,7 +98,9 @@ export async function deleteSavedCV(cvId) {
  */
 export async function saveActiveCVToCloud({ saveAsNew = false } = {}) {
   // Allow any pending 220ms editor debounce to flush to localStorage first
+  const scope=sessionSnapshot();
   await new Promise((r) => setTimeout(r, 240));
+  assertSession(scope);
   const currentCV = loadSavedCV();
   const meta = loadActiveCloudMeta();
 
@@ -101,22 +109,12 @@ export async function saveActiveCVToCloud({ saveAsNew = false } = {}) {
 
   let savedRecord;
   if (!saveAsNew && sameDraft && meta.cloudCvId) {
-    try {
-      savedRecord = await updateSavedCV(meta.cloudCvId, {
-        cvData: currentCV,
-        extractionId,
-      });
-    } catch (err) {
-      if (err?.status === 404) {
-        savedRecord = await createSavedCV({ cvData: currentCV, extractionId });
-      } else {
-        throw err;
-      }
-    }
+    savedRecord = await updateSavedCV(meta.cloudCvId,{cvData:currentCV,extractionId});
   } else {
     savedRecord = await createSavedCV({ cvData: currentCV, extractionId });
   }
 
+  assertSession(scope);
   if (savedRecord?.cvData) {
     saveCVToStorage(savedRecord.cvData);
     saveActiveCloudMeta({
@@ -168,3 +166,6 @@ export async function fetchSavedExtractions() {
   const data = await authorizedJsonFetch('/api/extractions');
   return Array.isArray(data.extractions) ? data.extractions : [];
 }
+
+import {sessionSnapshot,assertSession,scopedController} from './session-security.js';
+export async function getCVAllowance(){return (await authorizedJsonFetch('/api/cvs?allowance=1')).allowance;}

@@ -23,6 +23,7 @@ const SECTION_META = [
 ];
 
 export function renderEditorPage(root, templateIdParam, navigate) {
+  const scope=sessionSnapshot();let disposed=false;let cloudTimer;let saving=Promise.resolve();
   let cvData = loadSavedCV();
   if (templateIdParam && templateIdParam !== cvData.templateId) {
     const resolved = getTemplateById(templateIdParam);
@@ -41,7 +42,11 @@ export function renderEditorPage(root, templateIdParam, navigate) {
 
   const getTpl = () => getTemplateById(cvData.templateId);
 
+  const flushCloud=async()=>{assertSession(scope);if(disposed)throw Error('Editor closed.');if(!getAuthState().user?.emailVerified)throw Error('Sign in and verify your email before saving or exporting.');clearTimeout(cloudTimer);saveCVToStorage(cvData);saving=saving.catch(()=>{}).then(async()=>{assertSession(scope);if(disposed)throw Error('Editor closed.');const result=await saveActiveCVToCloud();if(result?.cvData?.id)cvData.id=result.cvData.id;return result;});return saving;};
+  const safeExport=async(fn)=>{try{await flushCloud();assertSession(scope);if(!disposed)await fn();}catch(e){alert(e.message||'Unable to save CV. Please retry.');}};
   const scheduleSave = () => {
+    if(disposed||!sessionCurrent(scope))return;
+    clearTimeout(cloudTimer);if(loadActiveCloudMeta().cloudCvId)cloudTimer=setTimeout(()=>flushCloud().catch(e=>{const el=root.querySelector('#ed-save-status');if(el)el.textContent=e.message||'Cloud save failed';}),5000);
     const statusEl = root.querySelector('#ed-save-status');
     if (statusEl) statusEl.textContent = 'Saving...';
     clearTimeout(saveTimer);
@@ -49,7 +54,7 @@ export function renderEditorPage(root, templateIdParam, navigate) {
       cvData.updatedAt = new Date().toISOString();
       saveCVToStorage(cvData);
       const el = root.querySelector('#ed-save-status');
-      if (el) el.textContent = '✓ Saved';
+      if (el) el.textContent = 'Draft updated';
     }, 220);
   };
 
@@ -829,6 +834,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
         };
         cvData[k].push(defaults[k]);
         saveCVToStorage(cvData);
+        scheduleSave();
         render();
       };
     });
@@ -838,6 +844,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
         const [k, i] = btn.dataset.del.split(':');
         cvData[k].splice(Number(i), 1);
         saveCVToStorage(cvData);
+        scheduleSave();
         render();
       };
     });
@@ -847,6 +854,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
         const [k, i, dir] = btn.dataset.move.split(':');
         moveItem(cvData[k], Number(i), Number(i) + Number(dir));
         saveCVToStorage(cvData);
+        scheduleSave();
         render();
       };
     });
@@ -858,6 +866,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
       if (val && !cvData.skills.includes(val)) {
         cvData.skills.push(val);
         saveCVToStorage(cvData);
+        scheduleSave();
         render();
       }
     };
@@ -866,7 +875,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
     const skillInp = root.querySelector('#ed-new-skill');
     if (skillInp) skillInp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); addSkill(); } };
     root.querySelectorAll('[data-del-skill]').forEach((b) => {
-      b.onclick = () => { cvData.skills.splice(Number(b.dataset.delSkill), 1); saveCVToStorage(cvData); render(); };
+      b.onclick = () => { cvData.skills.splice(Number(b.dataset.delSkill), 1); saveCVToStorage(cvData); scheduleSave(); render(); };
     });
 
     // Custom sections
@@ -878,6 +887,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
         selectedSection = id;
         activeTab = 'content';
         saveCVToStorage(cvData);
+        scheduleSave();
         render();
       };
     }
@@ -892,13 +902,14 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
       };
     });
     root.querySelectorAll('[data-add-custom-item]').forEach((b) => {
-      b.onclick = () => { cvData.customSections[Number(b.dataset.addCustomItem)].items.push({ id: generateStableId('ci'), title: '', content: '' }); saveCVToStorage(cvData); render(); };
+      b.onclick = () => { cvData.customSections[Number(b.dataset.addCustomItem)].items.push({ id: generateStableId('ci'), title: '', content: '' }); saveCVToStorage(cvData); scheduleSave(); render(); };
     });
     root.querySelectorAll('[data-del-custom-item]').forEach((b) => {
       b.onclick = () => {
         const [ci, ii] = b.dataset.delCustomItem.split(':');
         cvData.customSections[Number(ci)].items.splice(Number(ii), 1);
         saveCVToStorage(cvData);
+        scheduleSave();
         render();
       };
     });
@@ -907,6 +918,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
         cvData.customSections.splice(Number(b.dataset.delCustomSec), 1);
         selectedSection = 'personal';
         saveCVToStorage(cvData);
+        scheduleSave();
         render();
       };
     });
@@ -927,6 +939,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
           aspectRatio: cvData.personal.photo?.aspectRatio || tpl.photoConfig?.aspectRatio || '1:1',
         };
         saveCVToStorage(cvData);
+        scheduleSave();
         render();
       };
     }
@@ -935,7 +948,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
     const repBtn = root.querySelector('#photo-replace-btn');
     if (repBtn) repBtn.onclick = () => photoInput?.click();
     const remBtn = root.querySelector('#photo-remove-btn');
-    if (remBtn) remBtn.onclick = () => { cvData.personal.photo = undefined; saveCVToStorage(cvData); render(); };
+    if (remBtn) remBtn.onclick = () => { cvData.personal.photo = undefined; saveCVToStorage(cvData); scheduleSave(); render(); };
     const sampleBtn = root.querySelector('#photo-sample-btn');
     if (sampleBtn) {
       sampleBtn.onclick = () => {
@@ -948,14 +961,15 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
           aspectRatio: tpl.photoConfig?.aspectRatio || '1:1',
         };
         saveCVToStorage(cvData);
+        scheduleSave();
         render();
       };
     }
     root.querySelectorAll('[data-photo-shape]').forEach((b) => {
-      b.onclick = () => { cvData.personal.photo.shape = b.dataset.photoShape; saveCVToStorage(cvData); render(); };
+      b.onclick = () => { cvData.personal.photo.shape = b.dataset.photoShape; saveCVToStorage(cvData); scheduleSave(); render(); };
     });
     root.querySelectorAll('[data-photo-ratio]').forEach((b) => {
-      b.onclick = () => { cvData.personal.photo.aspectRatio = b.dataset.photoRatio; saveCVToStorage(cvData); render(); };
+      b.onclick = () => { cvData.personal.photo.aspectRatio = b.dataset.photoRatio; saveCVToStorage(cvData); scheduleSave(); render(); };
     });
     const zoomSlider = root.querySelector('#photo-zoom');
     if (zoomSlider) zoomSlider.oninput = (e) => { cvData.personal.photo.zoom = Number(e.target.value); updatePreviewOnly(); };
@@ -968,11 +982,11 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
     const colorPick = root.querySelector('#ed-color-picker');
     if (colorPick) colorPick.oninput = (e) => { cvData.appearance.customColor = e.target.value; updatePreviewOnly(); };
     const colorReset = root.querySelector('#ed-color-reset');
-    if (colorReset) colorReset.onclick = () => { cvData.appearance.customColor = ''; saveCVToStorage(cvData); render(); };
+    if (colorReset) colorReset.onclick = () => { cvData.appearance.customColor = ''; saveCVToStorage(cvData); scheduleSave(); render(); };
     const fontSel = root.querySelector('#ed-font-select');
-    if (fontSel) fontSel.onchange = (e) => { cvData.appearance.fontFamily = e.target.value; saveCVToStorage(cvData); render(); };
+    if (fontSel) fontSel.onchange = (e) => { cvData.appearance.fontFamily = e.target.value; saveCVToStorage(cvData); scheduleSave(); render(); };
     const spacingSel = root.querySelector('#ed-spacing-select');
-    if (spacingSel) spacingSel.onchange = (e) => { cvData.appearance.spacingScale = e.target.value; saveCVToStorage(cvData); render(); };
+    if (spacingSel) spacingSel.onchange = (e) => { cvData.appearance.spacingScale = e.target.value; saveCVToStorage(cvData); scheduleSave(); render(); };
     root.querySelectorAll('[data-switch-tpl]').forEach((b) => {
       b.onclick = () => {
         cvData.templateId = b.dataset.switchTpl;
@@ -992,6 +1006,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
         cvData = structuredClone(DEFAULT_CV_DATA);
         cvData.templateId = keepTpl;
         saveCVToStorage(cvData);
+        scheduleSave();
         render();
       };
     }
@@ -1018,6 +1033,7 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
         selectedSection = 'personal';
         activeTab = 'content';
         saveCVToStorage(cvData);
+        scheduleSave();
         render();
       };
     }
@@ -1044,10 +1060,10 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
     const exitFs = root.querySelector('#ed-exit-fullscreen');
     if (exitFs) exitFs.onclick = () => { isFullscreenPreview = false; render(); };
     const fsPrint = root.querySelector('#ed-fs-print');
-    if (fsPrint) fsPrint.onclick = () => { repaginate(); window.print(); };
+    if (fsPrint) fsPrint.onclick = () => safeExport(()=>{repaginate();window.print();});
 
     const dlHtmlBtn = root.querySelector('#ed-download-html');
-    if (dlHtmlBtn) dlHtmlBtn.onclick = downloadStandaloneHtml;
+    if (dlHtmlBtn) dlHtmlBtn.onclick = () => safeExport(downloadStandaloneHtml);
 
     const openExport = root.querySelector('#ed-open-export');
     if (openExport) openExport.onclick = () => { isExportModalOpen = true; render(); };
@@ -1063,11 +1079,17 @@ body{margin:0;padding:24px;background:#f1f5f9;display:flex;justify-content:cente
     const fsFromModal = root.querySelector('#export-modal-fullscreen');
     if (fsFromModal) fsFromModal.onclick = () => { isExportModalOpen = false; isFullscreenPreview = true; render(); };
     const printBtn = root.querySelector('#export-modal-print');
-    if (printBtn) printBtn.onclick = () => { isExportModalOpen = false; render(); setTimeout(() => { repaginate(); window.print(); }, 60); };
+    if (printBtn) printBtn.onclick = () => safeExport(()=>{isExportModalOpen=false;render();repaginate();window.print();});
     root.querySelectorAll('[data-modal-size]').forEach((b) => {
       b.onclick = () => { pageSize = b.dataset.modalSize; render(); };
     });
   };
 
   render();
+  return ()=>{disposed=true;clearTimeout(saveTimer);clearTimeout(cloudTimer);cancelAnimationFrame(paginationFrame);};
 }
+
+import {getAuthState} from '../auth.js';
+import {saveActiveCVToCloud} from '../cloud-api.js';
+import {loadActiveCloudMeta} from '../state.js';
+import {sessionSnapshot,sessionCurrent,assertSession} from '../session-security.js';

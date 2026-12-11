@@ -14,7 +14,7 @@ import {
   updatePersistedExtractionReview,
 } from '../cloud-api.js';
 
-import { DOCUMENT_MIME, MAX_DOCUMENT_BYTES as MAX_FILE_SIZE, MAX_DOCUMENTS as MAX_FILES, documentExtension } from '../document-formats.mjs';
+import { DOCUMENT_MIME, MAX_DOCUMENT_BYTES as MAX_TOTAL_SIZE, MAX_FILE_BYTES as MAX_FILE_SIZE, MAX_DOCUMENTS as MAX_FILES, documentExtension } from '../document-formats.mjs';
 import { mergeDocumentFacts } from '../document-merge.mjs';
 
 const FORMATS = Object.keys(DOCUMENT_MIME);
@@ -59,6 +59,7 @@ const formatSize = (bytes) =>
   bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
 export function renderImportPage(root, navigate) {
+  let disposed=false;let activeController;
   let stagedFiles = [];
   let step = 'upload';
   let isExtracting = false;
@@ -81,15 +82,15 @@ export function renderImportPage(root, navigate) {
         break;
       }
       if (file.size > MAX_FILE_SIZE) {
-        error = { title: 'File Size Limit Exceeded', description: `"${file.name}" exceeds the 4 MB per-file limit.` };
+        error = { title: 'File Size Limit Exceeded', description: `"${file.name}" exceeds the 1 MB per-file limit. Please compress this document.` };
         continue;
       }
       const ext = documentExtension(file.name);
       const message = !Object.hasOwn(DOCUMENT_MIME, ext) ? 'Unsupported file format.' : !file.size ? 'This file is empty.' : '';
       const dup = stagedFiles.some((sf) => sf.name === file.name && sf.size === file.size);
       if (!dup) {
-        if (stagedFiles.reduce((sum, sf) => sum + sf.size, 0) + file.size > MAX_FILE_SIZE) {
-          error = { title: 'Combined File Size Limit Reached', description: 'All selected files together must be 4 MB or less. Compress or remove a document.' };
+        if (stagedFiles.reduce((sum, sf) => sum + sf.size, 0) + file.size > MAX_TOTAL_SIZE) {
+          error = { title: 'Combined File Size Limit Reached', description: 'All selected files together must be 12 MB or less. Compress or remove a document.' };
           continue;
         }
         stagedFiles.push({
@@ -123,9 +124,12 @@ export function renderImportPage(root, navigate) {
     batch.forEach(file => { file.status = 'processing'; file.message = ''; });
     render();
 
+    const scope=sessionSnapshot();
+    const {controller,release}=scopedController();activeController=controller;
     const startedAt = Date.now();
     try {
       const token = await getValidIdToken();
+      assertSession(scope);
       const owner = getAuthState().user;
       if (!token || !owner?.emailVerified) throw new Error('Sign in and verify your email before processing documents.');
       const saveOriginals = archiveConsent;
@@ -133,11 +137,13 @@ export function renderImportPage(root, navigate) {
       const fd = new FormData();
       batch.forEach(file => { fd.append('files', file.file); fd.append('categories', file.categoryId); });
       const res = await fetch('/api/extract', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'X-Document-Consent': 'yes', ...(saveOriginals ? { 'X-Archive-Consent': 'yes' } : {}) },
+        method: 'POST', signal:controller.signal,
+        headers: { Authorization: 'Bearer ' + token, 'X-Document-Consent': 'yes', ...(extractionConsentAccepted?{'X-Save-Extraction-Consent':'yes'}:{}), ...(saveOriginals ? { 'X-Archive-Consent': 'yes' } : {}) },
         body: fd,
       });
       const payload = await res.json().catch(() => ({}));
+      release();
+      assertSession(scope);if(disposed)return;
       const { processing, ...facts } = payload;
       for (const item of processing?.files || []) {
         const file = batch[item.index];
@@ -177,33 +183,18 @@ export function renderImportPage(root, navigate) {
         reviewCV = mapBackendExtractToCVData(processing.cv || facts, selectedTemplateId);
       }
 
-      persistedExtractionId = null;
-      cloudPersistNotice = null;
-      if (getAuthState().user?.uid === owner.uid && getAuthState().user?.emailVerified && extractionConsentAccepted) {
-        const categories = [...new Set(stagedFiles.filter(file => file.status === 'processed').map(file => file.categoryId))].join(', ');
-        try {
-          const savedExt = await persistConsentedExtraction({
-            consentAccepted: true,
-            extractedData: extractedFacts,
-            documentCategory: categories || 'other',
-            durationMs: Math.max(0, Date.now() - startedAt),
-          });
-          persistedExtractionId = savedExt?.id || null;
-          cloudPersistNotice = { tone: 'ok', text: 'Sanitized extracted facts saved to your CVForge cloud account per your consent.' };
-        } catch {
-          cloudPersistNotice = { tone: 'warn', text: 'Extraction succeeded, but the sanitized facts could not be saved to your cloud account.' };
-        }
-      } else {
-        clearActiveCloudMeta();
-      }
-      step = 'review';
+      persistedExtractionId=processing?.extractionId||null;
+      cloudPersistNotice=null;
+      step='review';
     } catch (err) {
+      if(!sessionCurrent(scope))return;
       error = { title: 'Extraction Failed', description: err.message || 'Unable to extract data from the uploaded documents.' };
       batch.filter(file => file.status === 'processing').forEach(file => {
         file.status = 'failed';
         file.message = error.description;
       });
     } finally {
+      release();if(disposed||!sessionCurrent(scope))return;
       batch.filter(file => file.status === 'processing').forEach(file => { file.status = 'ready'; });
       isExtracting = false;
       render();
@@ -281,7 +272,7 @@ export function renderImportPage(root, navigate) {
 
         <div class="cv-subtle-dropzone" id="import-dropzone">
           ${icons.upload(18)}
-          <span>Drag and drop files here (up to 4 MB combined)</span>
+          <span>Drag and drop files here (up to 12 MB combined; 1 MB/file)</span>
         </div>
 
         <div class="cv-card cv-card--default cv-selected-docs-card">
@@ -683,14 +674,7 @@ export function renderImportPage(root, navigate) {
           localCvId: reviewCV.id,
           extractionId: persistedExtractionId,
         });
-        try {
-          await updatePersistedExtractionReview(persistedExtractionId, {
-            consentAccepted: true,
-            reviewedData: reviewCV,
-          });
-        } catch {
-          // Non-blocking: local editor navigation still proceeds
-        }
+
       } else {
         clearActiveCloudMeta();
       }
@@ -722,5 +706,7 @@ export function renderImportPage(root, navigate) {
   });
 
   render();
-  return () => unsubscribeAuth();
+  return () => {disposed=true;activeController?.abort();unsubscribeAuth();stagedFiles=[];reviewCV=null;extractedFacts=null;};
 }
+
+import {sessionSnapshot,assertSession,sessionCurrent,scopedController} from '../session-security.js';
