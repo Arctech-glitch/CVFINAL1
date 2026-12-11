@@ -106,6 +106,8 @@ export function mapFirebaseAuthError(error) {
       return 'Network error while contacting Firebase Authentication. Check your connection.';
     case 'auth/requires-recent-login':
       return 'Please sign in again to complete this action.';
+    case 'auth/internal-error':
+      return 'Authentication service encountered an internal error. Please refresh and try again.';
     default:
       return error?.userMessage || 'Authentication could not be completed. Please try again.';
   }

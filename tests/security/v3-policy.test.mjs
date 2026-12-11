@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {entitlement,allowCreation,uploadLimits,costPolicy,assertPrivileged} from '../../lib/security/policy.mjs';
 import {boundedRequest} from '../../lib/cf-security.mjs';
 import {MAX_FILE_BYTES,MAX_DOCUMENT_BYTES} from '../../public/js/document-formats.mjs';
 import {securityMethods} from '../../lib/security/firestore-extensions.mjs';
 import {sessionSnapshot,sessionCurrent,changeSession,scopedController} from '../../public/js/session-security.js';
+import {mapFirebaseAuthError} from '../../public/js/auth.js';
 const env={ADMIN_UID:'admin',ADMIN_EMAIL:'admin@example.test'};
 const admin={uid:'admin',email:'admin@example.test',emailVerified:true,secondFactor:true,authTime:100};
 test('default lifetime allowance exactly two and does not reset on deletion',()=>{const a=allowCreation(null,0),b=allowCreation(a,0);assert.equal(b.used,2);assert.throws(()=>allowCreation(b,0),{status:429});});
@@ -38,3 +40,32 @@ test('account switch aborts in-flight work and rejects previous generation',()=>
 function mockStore(){let version=0;const db=new Map();const req=async(method,url,token,body)=>{if(method==='GET')return {data:db.get(url.split('/').slice(-2).join('/'))||null};if(method==='POST'){const keys=body.writes.map(w=>w.update.name.split('/').slice(-2).join('/'));for(let i=0;i<keys.length;i++){const old=db.get(keys[i]);const cond=body.writes[i].currentDocument;if(cond.exists===false&&old||cond.updateTime&&cond.updateTime!==old?.updateTime)throw Object.assign(Error('conflict'),{status:409});}for(let i=0;i<keys.length;i++){const w=body.writes[i];db.set(keys[i],{fields:w.update.fields,updateTime:String(++version),name:w.update.name});}return {data:{}};}throw Error(method);};const methods=securityMethods({credentials:async()=>({projectId:'p',accessToken:'fake'}),baseDocsUrl:()=> 'https://test/documents',docName:(p,c,id)=>`projects/p/documents/${c}/${id}`,requestJson:req,encodeFirestoreFields:x=>structuredClone(x),decodeFirestoreDocument:x=>({...x.fields}),getNowMs:()=>Date.parse('2026-12-11T00:00:00Z')});return {db,...methods,queryByOwner:async()=>[],getDocument:async(c,id)=>db.get(`${c}/${id}`)?.fields};}
 test('atomic concurrent CV creation cannot exceed two',async()=>{const s=mockStore();const results=await Promise.allSettled(['a','b','c'].map(id=>s.createCVWithAllowance('owner',id,{userId:'owner'})));assert.equal(results.filter(x=>x.status==='fulfilled').length,2);assert.equal((await s.getAllowance('owner')).used,2);});
 test('budget reservations reject further provider calls',async()=>{const s=mockStore();const cfg={AI_MAX_CALL_MICRO_INR:'5',AI_DAILY_BUDGET_MICRO_INR:'10',AI_MONTHLY_BUDGET_MICRO_INR:'100'};await s.reserveAI(cfg);await s.reserveAI(cfg);await assert.rejects(s.reserveAI(cfg),{status:429});});
+test('CSP and Referrer-Policy allow Google auth helper without relaxing script-src restrictions',()=>{
+  const headers = readFileSync(new URL('../../public/_headers', import.meta.url), 'utf8');
+  assert.match(headers, /Referrer-Policy:\s*strict-origin-when-cross-origin/);
+  const cspMatch = headers.match(/Content-Security-Policy:\s*([^\r\n]+)/);
+  assert.ok(cspMatch);
+  const csp = cspMatch[1];
+  const scriptSrc = csp.match(/script-src\s+([^;]+)/)?.[1] || '';
+  assert.match(scriptSrc, /'self'/);
+  assert.match(scriptSrc, /https:\/\/www\.gstatic\.com/);
+  assert.match(scriptSrc, /https:\/\/apis\.google\.com/);
+  assert.equal(scriptSrc.includes('*') || scriptSrc.includes('unsafe-inline') || scriptSrc.includes('unsafe-eval'), false);
+  assert.match(csp, /object-src 'none'/);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /base-uri 'self'/);
+  assert.match(csp, /form-action 'self'/);
+});
+test('auth error mapping and admin UI regression fixes remain intact',()=>{
+  const internalMsg = mapFirebaseAuthError({ code: 'auth/internal-error' });
+  assert.match(internalMsg, /internal error/i);
+  assert.equal(internalMsg.startsWith('Firebase:'), false);
+  const adminCss = readFileSync(new URL('../../public/admin/admin.css', import.meta.url), 'utf8');
+  assert.match(adminCss, /input\[type=checkbox\]\{[^}]*width:16px/);
+  assert.match(adminCss, /#allowance-controls\{[^}]*display:flex/);
+  const adminJs = readFileSync(new URL('../../public/admin/admin.js', import.meta.url), 'utf8');
+  assert.match(adminJs, /mapFirebaseAuthError/);
+  assert.match(adminJs, /\$\('allowance-controls'\)\.hidden=true/);
+  assert.match(adminJs, /\$\('allowance-limit'\)\.value='2'/);
+  assert.match(adminJs, /\$\('allowance-reason'\)\.value=''/);
+});
