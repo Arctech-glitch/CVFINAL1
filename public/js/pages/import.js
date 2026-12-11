@@ -68,6 +68,14 @@ export function renderImportPage(root, navigate) {
   let selectedTemplateId = 'silicon-modern';
   let extractionConsentAccepted = false;
   let archiveConsent = false;
+  let consentModalOpen = false;
+  let pendingRetryId = null;
+  let consentChecks = [false, false, false];
+  let lastFocusedEl = null;
+  let modalKeydownHandler = null;
+  let deleteArchiveConfirmOpen = false;
+  let deleteArchiveBusy = false;
+  let archiveFeedback = null;
   const archiveNotices = new Set();
   const warnings = new Set();
   let extractedFacts = null;
@@ -82,7 +90,7 @@ export function renderImportPage(root, navigate) {
         break;
       }
       if (file.size > MAX_FILE_SIZE) {
-        error = { title: 'File Size Limit Exceeded', description: `"${file.name}" exceeds the 1 MB per-file limit. Please compress this document.` };
+        error = { title: 'File Size Limit Exceeded', description: `"${file.name}" exceeds the 5 MB per-file limit. Please compress this document.` };
         continue;
       }
       const ext = documentExtension(file.name);
@@ -90,7 +98,7 @@ export function renderImportPage(root, navigate) {
       const dup = stagedFiles.some((sf) => sf.name === file.name && sf.size === file.size);
       if (!dup) {
         if (stagedFiles.reduce((sum, sf) => sum + sf.size, 0) + file.size > MAX_TOTAL_SIZE) {
-          error = { title: 'Combined File Size Limit Reached', description: 'All selected files together must be 12 MB or less. Compress or remove a document.' };
+          error = { title: 'Combined File Size Limit Reached', description: 'All selected files together must be 15 MB or less. Compress or remove a document.' };
           continue;
         }
         stagedFiles.push({
@@ -112,7 +120,47 @@ export function renderImportPage(root, navigate) {
 
   const successfulCount = () => stagedFiles.filter(file => file.status === 'processed').length;
 
-  const runExtraction = async (retryId) => {
+  const closeConsentModal = (restoreFocus = true) => {
+    consentModalOpen = false;
+    pendingRetryId = null;
+    consentChecks = [false, false, false];
+    if (modalKeydownHandler) {
+      window.removeEventListener('keydown', modalKeydownHandler);
+      modalKeydownHandler = null;
+    }
+    const returnTarget = restoreFocus ? lastFocusedEl : null;
+    lastFocusedEl = null;
+    render();
+    if (returnTarget && typeof returnTarget.focus === 'function' && returnTarget.isConnected) {
+      returnTarget.focus();
+    }
+  };
+
+  const openExtractionConsentModal = (retryId = null) => {
+    const batch = stagedFiles.filter(file => retryId ? file.id === retryId && file.canRetry : file.status === 'ready');
+    if (isExtracting) return;
+    if (!batch.length) {
+      if (reviewCV) { step = 'review'; render(); }
+      return;
+    }
+    const owner = getAuthState().user;
+    if (!owner?.emailVerified) {
+      error = { title: 'Verification Required', description: 'Sign in and verify your email before processing documents.' };
+      render();
+      return;
+    }
+    error = null;
+    pendingRetryId = retryId || null;
+    consentChecks = [false, false, false];
+    consentModalOpen = true;
+    lastFocusedEl = document.activeElement;
+    render();
+    const firstCheck = root.querySelector('#consent-check-0');
+    if (firstCheck) firstCheck.focus();
+  };
+
+  const runExtraction = async (retryId, consentConfirmed = false) => {
+    if (consentConfirmed !== true) return;
     const batch = stagedFiles.filter(file => retryId ? file.id === retryId && file.canRetry : file.status === 'ready');
     if (isExtracting) return;
     if (!batch.length) {
@@ -133,7 +181,6 @@ export function renderImportPage(root, navigate) {
       const owner = getAuthState().user;
       if (!token || !owner?.emailVerified) throw new Error('Sign in and verify your email before processing documents.');
       const saveOriginals = archiveConsent;
-      if (!window.confirm('I consent to CVForge processing these files and sending documents that need AI recognition to Google Gemini. Redact Aadhaar, PAN, passport and other sensitive information before uploading.')) return;
       const fd = new FormData();
       batch.forEach(file => { fd.append('files', file.file); fd.append('categories', file.categoryId); });
       const res = await fetch('/api/extract', {
@@ -219,6 +266,7 @@ export function renderImportPage(root, navigate) {
     }
 
     const otherCount = stagedFiles.filter((f) => f.categoryId === OTHER_CATEGORY.id).length;
+    const totalStagedBytes = stagedFiles.reduce((sum, sf) => sum + sf.size, 0);
 
     return `
       <div class="cv-import-header">
@@ -272,14 +320,14 @@ export function renderImportPage(root, navigate) {
 
         <div class="cv-subtle-dropzone" id="import-dropzone">
           ${icons.upload(18)}
-          <span>Drag and drop files here (up to 12 MB combined; 1 MB/file)</span>
+          <span>Drag and drop files here (up to 15 MB combined; 5 MB/file)</span>
         </div>
 
         <div class="cv-card cv-card--default cv-selected-docs-card">
           <div class="cv-selected-docs-header">
             <div>
               <h2 class="cv-selected-docs-title">Selected Documents (${stagedFiles.length})</h2>
-              <p class="cv-selected-docs-desc">${stagedFiles.length === 0 ? 'No documents selected yet. Upload files from any category above.' : 'Review your selected documents before extracting your CV.'}</p>
+              <p class="cv-selected-docs-desc">${stagedFiles.length === 0 ? 'No documents selected yet. Upload files from any category above (up to 5 MB/file, 15 MB combined).' : `${formatSize(totalStagedBytes)} of 15 MB combined limit used — review your documents before extracting.`}</p>
             </div>
             ${stagedFiles.length > 0 ? `<button type="button" class="cv-clear-all-btn" id="import-clear-all">Clear all</button>` : ''}
           </div>
@@ -316,18 +364,46 @@ export function renderImportPage(root, navigate) {
                 </div>`;
             }
             return `
-              <label class="cv-import-consent-box" for="import-cloud-consent">
-                <input type="checkbox" id="import-cloud-consent" class="cv-import-consent-checkbox" ${extractionConsentAccepted ? 'checked' : ''} />
-                <div class="cv-import-consent-copy">
-                  <strong>Save sanitized extracted CV information to my cloud account</strong>
-                  <span>Optional explicit consent: if checked, only sanitized CV-relevant facts are saved in Cloud Firestore. Original files are not included in this Firestore save. Separate archive consent below controls private R2 storage. Never upload Aadhaar/PAN or other government IDs.</span>
-                </div>
-              </label>
-              <label class="cv-import-consent-box" for="import-archive-consent">
-                <input type="checkbox" id="import-archive-consent" ${archiveConsent ? 'checked' : ''} />
-                <span><strong>Keep original documents privately for up to 30 days (optional)</strong><br>Only successfully processed files are archived. Do not upload government IDs or unredacted sensitive documents. Archived files are private.</span>
-              </label>
-              <button type="button" class="cv-btn cv-btn--secondary cv-btn--sm" id="import-delete-archive">Delete my archived originals</button>`;
+              <div class="cv-import-consent-group" role="group" aria-label="Optional cloud storage and archive preferences">
+                <label class="cv-import-consent-card ${extractionConsentAccepted ? 'cv-import-consent-card--selected' : ''}" for="import-cloud-consent">
+                  <input type="checkbox" id="import-cloud-consent" class="cv-import-consent-checkbox" ${extractionConsentAccepted ? 'checked' : ''} />
+                  <span class="cv-import-consent-card__icon" aria-hidden="true">${icons.cloud(18)}</span>
+                  <div class="cv-import-consent-copy">
+                    <div class="cv-import-consent-card__header">
+                      <strong>Save sanitized extracted CV information to my cloud account</strong>
+                      <span class="cv-import-consent-card__tag">Optional</span>
+                    </div>
+                    <span>If checked, only sanitized CV-relevant facts are saved in Cloud Firestore. Original files are not included in this Firestore save. Never upload Aadhaar/PAN or other government IDs.</span>
+                  </div>
+                </label>
+                <label class="cv-import-consent-card cv-import-consent-card--archive ${archiveConsent ? 'cv-import-consent-card--selected' : ''}" for="import-archive-consent">
+                  <input type="checkbox" id="import-archive-consent" class="cv-import-consent-checkbox" ${archiveConsent ? 'checked' : ''} />
+                  <span class="cv-import-consent-card__icon" aria-hidden="true">${icons.shieldCheck(18)}</span>
+                  <div class="cv-import-consent-copy">
+                    <div class="cv-import-consent-card__header">
+                      <strong>Keep original documents privately for up to 30 days</strong>
+                      <span class="cv-import-consent-card__tag">Optional</span>
+                    </div>
+                    <span>Only successfully processed files are archived in private R2 storage. Do not upload government IDs or unredacted sensitive documents.</span>
+                  </div>
+                </label>
+              </div>
+              <div class="cv-import-archive-actions">
+                <button type="button" class="cv-btn cv-btn--secondary cv-btn--sm" id="import-delete-archive" ${deleteArchiveBusy ? 'disabled' : ''}>${deleteArchiveBusy ? 'Deleting archived originals...' : 'Delete my archived originals'}</button>
+                ${deleteArchiveConfirmOpen ? `
+                  <div class="cv-import-archive-confirm" role="region" aria-label="Confirm archive deletion">
+                    <p>Permanently delete your archived original files? Your saved CVs and extracted facts will remain untouched.</p>
+                    <div class="cv-import-archive-confirm__btns">
+                      <button type="button" class="cv-btn cv-btn--primary cv-btn--sm" id="import-delete-archive-confirm" ${deleteArchiveBusy ? 'disabled' : ''}>Confirm Delete</button>
+                      <button type="button" class="cv-btn cv-btn--secondary cv-btn--sm" id="import-delete-archive-cancel" ${deleteArchiveBusy ? 'disabled' : ''}>Cancel</button>
+                    </div>
+                  </div>` : ''}
+                ${archiveFeedback ? `
+                  <div class="cv-auth-alert ${archiveFeedback.tone === 'error' ? 'cv-auth-alert--error' : 'cv-auth-alert--info'}" role="status" style="width:100%;">
+                    ${archiveFeedback.tone === 'error' ? icons.alertCircle(16) : icons.checkCircle(16)}
+                    <span>${escapeHtml(archiveFeedback.text)}</span>
+                  </div>` : ''}
+              </div>`;
           })()}
 
           <div class="cv-continue-action-bar">
@@ -533,7 +609,7 @@ export function renderImportPage(root, navigate) {
     };
 
     root.querySelectorAll('[data-retry]').forEach(button => {
-      button.onclick = () => runExtraction(button.dataset.retry);
+      button.onclick = () => openExtractionConsentModal(button.dataset.retry);
     });
 
     root.querySelectorAll('[data-remove]').forEach((btn) => {
@@ -547,29 +623,173 @@ export function renderImportPage(root, navigate) {
     if (consentCheckbox) {
       consentCheckbox.onchange = (e) => {
         extractionConsentAccepted = Boolean(e.target.checked);
+        consentCheckbox.closest('.cv-import-consent-card')?.classList.toggle('cv-import-consent-card--selected', extractionConsentAccepted);
       };
     }
 
     const archiveBox = root.querySelector('#import-archive-consent');
-    if (archiveBox) archiveBox.onchange = e => { archiveConsent = Boolean(e.target.checked); };
+    if (archiveBox) {
+      archiveBox.onchange = (e) => {
+        archiveConsent = Boolean(e.target.checked);
+        archiveBox.closest('.cv-import-consent-card')?.classList.toggle('cv-import-consent-card--selected', archiveConsent);
+      };
+    }
+
     const deleteArchive = root.querySelector('#import-delete-archive');
-    if (deleteArchive) deleteArchive.onclick = async () => {
-      if (!window.confirm('Permanently delete your archived original files? Saved CVs and extracted facts remain.')) return;
-      deleteArchive.disabled = true;
-      try {
-        const token = await getValidIdToken();
-        if (!token) throw new Error('Sign in first.');
-        let more = true, total = 0;
-        for (let i=0; i<10 && more; i++) {
-          const res = await fetch('/api/documents',{method:'DELETE',headers:{Authorization:'Bearer '+token,'X-Delete-Archive':'yes'}});
-          const data = await res.json(); if (!res.ok) throw new Error(data.error || 'Deletion failed.');
-          total += data.deleted; more = data.more;
+    if (deleteArchive) {
+      deleteArchive.onclick = () => {
+        archiveFeedback = null;
+        deleteArchiveConfirmOpen = !deleteArchiveConfirmOpen;
+        render();
+      };
+    }
+    const cancelDeleteArchive = root.querySelector('#import-delete-archive-cancel');
+    if (cancelDeleteArchive) {
+      cancelDeleteArchive.onclick = () => {
+        deleteArchiveConfirmOpen = false;
+        render();
+      };
+    }
+    const confirmDeleteArchive = root.querySelector('#import-delete-archive-confirm');
+    if (confirmDeleteArchive) {
+      confirmDeleteArchive.onclick = async () => {
+        if (deleteArchiveBusy) return;
+        deleteArchiveBusy = true;
+        archiveFeedback = null;
+        render();
+        try {
+          const token = await getValidIdToken();
+          if (!token) throw new Error('Sign in first.');
+          let more = true, total = 0;
+          for (let i = 0; i < 10 && more; i++) {
+            const res = await fetch('/api/documents', { method: 'DELETE', headers: { Authorization: 'Bearer ' + token, 'X-Delete-Archive': 'yes' } });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Deletion failed.');
+            total += data.deleted;
+            more = data.more;
+          }
+          deleteArchiveConfirmOpen = false;
+          archiveFeedback = {
+            tone: 'info',
+            text: more ? `${total} documents deleted. Repeat to delete remaining originals.` : `${total} archived documents deleted.`,
+          };
+        } catch (e) {
+          archiveFeedback = { tone: 'error', text: e.message || 'Deletion failed.' };
+        } finally {
+          deleteArchiveBusy = false;
+          render();
         }
-        window.alert(more ? `${total} documents deleted. Repeat to delete remaining originals.` : `${total} archived documents deleted.`);
-      } catch(e) { window.alert(e.message || 'Deletion failed.'); } finally { deleteArchive.disabled=false; }
-    };
+      };
+    }
+
     const contBtn = root.querySelector('#import-continue');
-    if (contBtn) contBtn.onclick = () => runExtraction();
+    if (contBtn) contBtn.onclick = () => openExtractionConsentModal();
+
+    bindConsentModalEvents();
+  };
+
+  const renderConsentModal = () => {
+    if (!consentModalOpen) return '';
+    const items = [
+      'I consent to CVForge processing my selected documents.',
+      'I understand documents requiring AI recognition are sent to Google Gemini.',
+      'I understand Aadhaar, PAN, passport, and other sensitive government IDs should be redacted before uploading.',
+    ];
+    const allChecked = consentChecks.every(Boolean);
+    return `
+      <div class="cv-print-modal-backdrop" id="consent-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="consent-modal-title" aria-describedby="consent-modal-desc">
+        <div class="cv-print-modal cv-consent-modal">
+          <div class="cv-print-modal__header cv-consent-modal__header">
+            <div class="cv-print-modal__header-left">
+              <div class="cv-print-modal__icon-wrap cv-consent-modal__icon">${icons.shieldCheck(22)}</div>
+              <div>
+                <h2 class="cv-print-modal__title" id="consent-modal-title">Confirm Document Processing</h2>
+                <div class="cv-modal-subtitle">Review and acknowledge all three items to continue</div>
+              </div>
+            </div>
+            <button type="button" class="cv-print-modal__close" id="consent-modal-close" aria-label="Cancel and close">${icons.x(18)}</button>
+          </div>
+          <div class="cv-consent-modal__body">
+            <p class="cv-consent-modal__intro" id="consent-modal-desc">Please confirm the following before CVForge processes your uploaded files:</p>
+            <div class="cv-consent-checklist">
+              ${items.map((text, idx) => `
+                <label class="cv-consent-item ${consentChecks[idx] ? 'cv-consent-item--checked' : ''}" for="consent-check-${idx}">
+                  <input type="checkbox" id="consent-check-${idx}" class="cv-import-consent-checkbox" data-consent-idx="${idx}" ${consentChecks[idx] ? 'checked' : ''} />
+                  <span class="cv-consent-item__text">${escapeHtml(text)}</span>
+                </label>`).join('')}
+            </div>
+            <p class="cv-consent-modal__note">Optional cloud saving and 30-day R2 archive storage remain controlled solely by your selections on the previous screen.</p>
+          </div>
+          <div class="cv-print-modal__footer cv-consent-modal__footer">
+            <button type="button" class="cv-btn cv-btn--secondary cv-btn--md" id="consent-modal-cancel">Cancel</button>
+            <button type="button" class="cv-btn cv-btn--primary cv-btn--md" id="consent-modal-continue" ${allChecked ? '' : 'disabled'}>Continue</button>
+          </div>
+        </div>
+      </div>`;
+  };
+
+  const bindConsentModalEvents = () => {
+    if (modalKeydownHandler) {
+      window.removeEventListener('keydown', modalKeydownHandler);
+      modalKeydownHandler = null;
+    }
+    if (!consentModalOpen) return;
+
+    const backdrop = root.querySelector('#consent-modal-backdrop');
+    const closeBtn = root.querySelector('#consent-modal-close');
+    const cancelBtn = root.querySelector('#consent-modal-cancel');
+    const continueBtn = root.querySelector('#consent-modal-continue');
+
+    if (backdrop) {
+      backdrop.onclick = (e) => {
+        if (e.target.id === 'consent-modal-backdrop') closeConsentModal(true);
+      };
+    }
+    if (closeBtn) closeBtn.onclick = () => closeConsentModal(true);
+    if (cancelBtn) cancelBtn.onclick = () => closeConsentModal(true);
+
+    root.querySelectorAll('[data-consent-idx]').forEach((box) => {
+      box.onchange = () => {
+        const idx = Number(box.dataset.consentIdx);
+        consentChecks[idx] = Boolean(box.checked);
+        box.closest('.cv-consent-item')?.classList.toggle('cv-consent-item--checked', consentChecks[idx]);
+        if (continueBtn) continueBtn.disabled = !consentChecks.every(Boolean);
+      };
+    });
+
+    if (continueBtn) {
+      continueBtn.onclick = () => {
+        if (!consentChecks.every(Boolean)) return;
+        const targetRetryId = pendingRetryId;
+        closeConsentModal(false);
+        runExtraction(targetRetryId, true);
+      };
+    }
+
+    modalKeydownHandler = (e) => {
+      if (!consentModalOpen) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeConsentModal(true);
+        return;
+      }
+      if (e.key === 'Tab' && backdrop) {
+        const focusables = Array.from(
+          backdrop.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])')
+        );
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', modalKeydownHandler);
   };
 
   const bindReviewEvents = () => {
@@ -684,7 +904,7 @@ export function renderImportPage(root, navigate) {
   };
 
   const render = () => {
-    root.innerHTML = `<div class="cv-import-page"><div class="container">${step === 'upload' ? renderUploadStep() : renderReviewStep()}</div></div>`;
+    root.innerHTML = `<div class="cv-import-page"><div class="container">${step === 'upload' ? renderUploadStep() : renderReviewStep()}</div>${step === 'upload' ? renderConsentModal() : ''}</div>`;
     if (step === 'upload') bindUploadEvents();
     else bindReviewEvents();
   };
@@ -698,6 +918,9 @@ export function renderImportPage(root, navigate) {
       if (!st.user?.emailVerified) {
         extractionConsentAccepted = false;
         archiveConsent = false;
+        deleteArchiveConfirmOpen = false;
+        archiveFeedback = null;
+        if (consentModalOpen) closeConsentModal(false);
       }
       if (hadInitialRender && step === 'upload' && !isExtracting) {
         render();
@@ -706,7 +929,18 @@ export function renderImportPage(root, navigate) {
   });
 
   render();
-  return () => {disposed=true;activeController?.abort();unsubscribeAuth();stagedFiles=[];reviewCV=null;extractedFacts=null;};
+  return () => {
+    disposed = true;
+    activeController?.abort();
+    if (modalKeydownHandler) {
+      window.removeEventListener('keydown', modalKeydownHandler);
+      modalKeydownHandler = null;
+    }
+    unsubscribeAuth();
+    stagedFiles = [];
+    reviewCV = null;
+    extractedFacts = null;
+  };
 }
 
 import {sessionSnapshot,assertSession,sessionCurrent,scopedController} from '../session-security.js';

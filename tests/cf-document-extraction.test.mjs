@@ -127,7 +127,7 @@ test('rejects the batch when no files remain, and enforces authentication, conse
   const { send, calls } = testEnvironment();
   await assert.rejects(send(fixtures, { consent: false }), { status: 400 });
   await assert.rejects(send([...fixtures, ...fixtures]), { status: 400 });
-  await assert.rejects(send([new File([new Uint8Array(1024 * 1024 + 1)], 'large.txt')]), { status: 413 });
+  await assert.rejects(send([new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'large.txt')]), { status: 413 });
   const invalid = await send([new File(['wrong'], 'wrong.pdf')]);
   assert.equal(invalid.status, 422);
   assert.equal((await invalid.json()).processing.succeeded, 0);

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {entitlement,allowCreation,uploadLimits,costPolicy,assertPrivileged} from '../../lib/security/policy.mjs';
+import {boundedRequest} from '../../lib/cf-security.mjs';
+import {MAX_FILE_BYTES,MAX_DOCUMENT_BYTES} from '../../public/js/document-formats.mjs';
 import {securityMethods} from '../../lib/security/firestore-extensions.mjs';
 import {sessionSnapshot,sessionCurrent,changeSession,scopedController} from '../../public/js/session-security.js';
 const env={ADMIN_UID:'admin',ADMIN_EMAIL:'admin@example.test'};
@@ -9,8 +11,26 @@ test('default lifetime allowance exactly two and does not reset on deletion',()=
 test('existing records are not granted extra allowance',()=>{assert.equal(entitlement(null,4).remaining,0);assert.throws(()=>allowCreation(null,4),{status:429});});
 test('custom allowance retains consumed count',()=>{assert.equal(allowCreation({limit:10,used:2},0).used,3);});
 test('expired extension falls back to two',()=>assert.equal(entitlement({limit:10,used:4,expiresAt:'2020-01-01'},0).remaining,0));
-test('exact 1 MiB and 12 files accepted',()=>assert.doesNotThrow(()=>uploadLimits(Array.from({length:12},()=>({size:1048576})))));
-test('one byte over individual size, 13 files and empty file rejected',()=>{assert.throws(()=>uploadLimits([{size:1048577}]),{status:413});assert.throws(()=>uploadLimits(Array.from({length:13},()=>({size:1}))),{status:400});assert.throws(()=>uploadLimits([{size:0}]),{status:400});});
+test('upload limits accept below 5 MB, exact 5 MB, below 15 MB, and exact 15 MB combined',()=>{
+  const mb = 1024 * 1024;
+  assert.equal(MAX_FILE_BYTES, 5 * mb);
+  assert.equal(MAX_DOCUMENT_BYTES, 15 * mb);
+  assert.doesNotThrow(()=>uploadLimits([{size: 5 * mb - 1}]));
+  assert.doesNotThrow(()=>uploadLimits([{size: 5 * mb}]));
+  assert.doesNotThrow(()=>uploadLimits([{size: 4 * mb},{size: 4 * mb},{size: 4 * mb}]));
+  assert.doesNotThrow(()=>uploadLimits([{size: 5 * mb},{size: 5 * mb},{size: 5 * mb}]));
+  assert.doesNotThrow(()=>uploadLimits(Array.from({length:12},()=>({size: Math.floor((15 * mb) / 12)}))));
+});
+test('upload limits reject over 5 MB/file, over 15 MB combined, 13 files, empty file, and oversized request body',async()=>{
+  const mb = 1024 * 1024;
+  assert.throws(()=>uploadLimits([{size: 5 * mb + 1}]),{status:413});
+  assert.throws(()=>uploadLimits([{size: 5 * mb},{size: 5 * mb},{size: 5 * mb},{size: 1}]),{status:413});
+  assert.throws(()=>uploadLimits([{size: 4 * mb},{size: 4 * mb},{size: 4 * mb},{size: 4 * mb}]),{status:413});
+  assert.throws(()=>uploadLimits(Array.from({length:13},()=>({size:1}))),{status:400});
+  assert.throws(()=>uploadLimits([{size:0}]),{status:400});
+  const overBody = new Request('http://localhost/api/extract',{method:'POST',body:new Uint8Array(MAX_DOCUMENT_BYTES + 128 * 1024 + 1)});
+  await assert.rejects(()=>boundedRequest(overBody, MAX_DOCUMENT_BYTES + 128 * 1024),{status:413});
+});
 test('normal user, wrong email, unverified user and no MFA cannot access admin',()=>{for(const u of [{...admin,uid:'user'},{...admin,email:'user@example.test'},{...admin,emailVerified:false},{...admin,secondFactor:false}])assert.throws(()=>assertPrivileged(u,env),{status:403});assert.equal(assertPrivileged(admin,env,false,100000),admin);});
 test('privileged writes require recent sign-in',()=>{assert.throws(()=>assertPrivileged(admin,env,true,1000000+1000),{status:403});assert.doesNotThrow(()=>assertPrivileged(admin,env,true,100000));});
 test('missing budget fails closed',()=>assert.throws(()=>costPolicy({}),{status:503}));

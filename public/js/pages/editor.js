@@ -118,8 +118,8 @@ export function renderEditorPage(root, templateIdParam, navigate) {
     canvas.height = 240;
     const ctx = canvas.getContext('2d');
     const grad = ctx.createLinearGradient(0, 0, 240, 240);
-    grad.addColorStop(0, '#147D78');
-    grad.addColorStop(1, '#142B3B');
+    grad.addColorStop(0, '#243B5A');
+    grad.addColorStop(1, '#172C4C');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 240, 240);
     const initials = (cvData.personal.fullName || 'AW')

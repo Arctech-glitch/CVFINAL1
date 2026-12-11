@@ -12,8 +12,8 @@ export const icons = {
       <path d="M14 13H18" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round" />
       <path d="M13 16H19" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round" />
       <path d="M13 18.5H17" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round" />
-      <circle cx="22" cy="22" r="4.5" fill="var(--coral, #E98270)" stroke="white" stroke-width="1.5" />
-      <path d="M20.5 22L21.5 23L23.5 21" stroke="white" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" />
+      <circle cx="22" cy="22" r="4.5" fill="var(--gold, #D6B77A)" stroke="white" stroke-width="1.5" />
+      <path d="M20.5 22L21.5 23L23.5 21" stroke="#172C4C" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
     </svg>`,
   fileText: (s = 20) => svg(s, `<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/>`),
   layers: (s = 20) => svg(s, `<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>`),
